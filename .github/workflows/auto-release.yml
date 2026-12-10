@@ -358,10 +358,24 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare-tag.outputs.tag }}
-          name: "OryvexPulse ${{ needs.prepare-tag.outputs.tag }}"
-          files: dist/*
-          generate_release_notes: true
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              if gh release upload "$TAG" dist/* --repo "$REPO" --clobber; then
+                exit 0
+              fi
+            else
+              if gh release create "$TAG" dist/* --repo "$REPO" --title "OryvexPulse $TAG" --generate-notes --latest; then
+                exit 0
+              fi
+            fi
+            echo "Release publish attempt ${attempt} failed; retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
+          echo "::error::Failed to publish GitHub Release after 5 attempts"
+          exit 1
