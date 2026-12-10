@@ -258,7 +258,49 @@ impl OryvexPulseApp {
         }
     }
 
+    fn pick_random_free_port(used: &[u16]) -> u16 {
+        for _ in 0..32 {
+            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) {
+                if let Ok(addr) = listener.local_addr() {
+                    let port = addr.port();
+                    if port >= 1024 && !used.contains(&port) {
+                        return port;
+                    }
+                }
+            }
+        }
+        for port in 20000u16..55000u16 {
+            if !used.contains(&port) && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return port;
+            }
+        }
+        10808
+    }
+
     fn start_vpn(&mut self) {
+        let mut used = Vec::new();
+        self.cfg.bind_port = Self::pick_random_free_port(&used);
+        used.push(self.cfg.bind_port);
+
+        if self.cfg.psiphon_mode_role != "off" {
+            self.cfg.psiphon_port = Self::pick_random_free_port(&used);
+            used.push(self.cfg.psiphon_port);
+
+            if self.cfg.enable_http_proxy {
+                self.cfg.http_port = Self::pick_random_free_port(&used);
+                used.push(self.cfg.http_port);
+            }
+            self.push_log(format!(
+                "[oryvexpulse] Assigned free ports · MASQUE={} · Psiphon SOCKS5={} · HTTP={}",
+                self.cfg.bind_port, self.cfg.psiphon_port, self.cfg.http_port
+            ));
+        } else {
+            self.push_log(format!(
+                "[oryvexpulse] Assigned free port · MASQUE SOCKS5={}",
+                self.cfg.bind_port
+            ));
+        }
+
         self.cfg.save();
         let (tx, rx) = mpsc::channel();
         match PulseProcess::start(&self.cfg, tx) {
