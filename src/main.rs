@@ -104,20 +104,20 @@ fn palette(light_mode: bool) -> Palette {
             neutral_text: egui::Color32::from_rgb(30, 41, 59),
         }
     } else {
-        // Oryvex Ink Obsidian & Royal Blue Design System
+        // OryvexVPN Ink Obsidian & Royal Blue Design System
         Palette {
-            panel_fill: egui::Color32::from_rgb(8, 10, 16),
-            top_fill: egui::Color32::from_rgb(11, 16, 28),
-            card_fill: egui::Color32::from_rgb(14, 19, 32),
-            border: egui::Color32::from_rgb(30, 41, 59),
-            text: egui::Color32::from_rgb(241, 245, 249),
+            panel_fill: egui::Color32::from_rgb(8, 8, 10),
+            top_fill: egui::Color32::from_rgb(11, 13, 18),
+            card_fill: egui::Color32::from_rgb(13, 13, 16),
+            border: egui::Color32::from_rgb(31, 36, 48),
+            text: egui::Color32::from_rgb(244, 246, 250),
             muted: egui::Color32::from_rgb(148, 163, 184),
-            primary: egui::Color32::from_rgb(47, 107, 255),
-            success: egui::Color32::from_rgb(22, 163, 74),
-            warning: egui::Color32::from_rgb(217, 119, 6),
-            danger: egui::Color32::from_rgb(220, 38, 38),
+            primary: egui::Color32::from_rgb(37, 99, 235),
+            success: egui::Color32::from_rgb(16, 185, 129),
+            warning: egui::Color32::from_rgb(245, 158, 11),
+            danger: egui::Color32::from_rgb(239, 68, 68),
             stopped: egui::Color32::from_rgb(51, 65, 85),
-            neutral_fill: egui::Color32::from_rgb(22, 31, 48),
+            neutral_fill: egui::Color32::from_rgb(20, 24, 34),
             neutral_text: egui::Color32::from_rgb(226, 232, 240),
         }
     }
@@ -557,8 +557,12 @@ impl eframe::App for OryvexPulseApp {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    let content_width = ui.available_width().min(780.0);
+                    ui.vertical_centered(|ui| {
+                        ui.set_max_width(content_width);
                     // 1. OryvexVPN-Style Hero Connect Orb & Country Selector Card
                     card_frame(p).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         let is_running = self.process.is_some();
                         ui.vertical_centered(|ui| {
                             ui.add_space(4.0);
@@ -718,21 +722,23 @@ impl eframe::App for OryvexPulseApp {
 
                     ui.add_space(12.0);
 
-                    // 2. Settings Tabs Bar
-                    ui.horizontal(|ui| {
-                        for (tab, label) in [
+                    // 2. Centered Settings Tabs Bar
+                    ui.columns(3, |cols| {
+                        let tabs = [
                             (SettingsTab::Masque, "MASQUE & Protocol"),
                             (SettingsTab::Psiphon, "Psiphon & Country"),
                             (SettingsTab::Proxy, "Proxy & CLI Preview"),
-                        ] {
+                        ];
+                        for (i, (tab, label)) in tabs.into_iter().enumerate() {
                             let active = self.tab == tab;
                             let btn = egui::Button::new(
                                 egui::RichText::new(label)
                                     .color(if active { egui::Color32::WHITE } else { p.neutral_text })
                                     .strong(),
                             )
+                            .min_size(egui::vec2(cols[i].available_width(), 34.0))
                             .fill(if active { p.primary } else { p.neutral_fill });
-                            if ui.add(btn).clicked() {
+                            if cols[i].add(btn).clicked() {
                                 self.tab = tab;
                             }
                         }
@@ -740,11 +746,15 @@ impl eframe::App for OryvexPulseApp {
 
                     ui.add_space(10.0);
 
-                    // 3. Active Settings Tab Card
-                    card_frame(p).show(ui, |ui| match self.tab {
-                        SettingsTab::Masque => self.render_masque_tab(ui, p),
-                        SettingsTab::Psiphon => self.render_psiphon_tab(ui, p),
-                        SettingsTab::Proxy => self.render_proxy_tab(ui, p),
+                    // 3. Full-Width Centered Active Settings Tab Card
+                    card_frame(p).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| match self.tab {
+                            SettingsTab::Masque => self.render_masque_tab(ui, p),
+                            SettingsTab::Psiphon => self.render_psiphon_tab(ui, p),
+                            SettingsTab::Proxy => self.render_proxy_tab(ui, p),
+                        });
+                    });
                     });
                 });
             });
@@ -754,7 +764,7 @@ impl eframe::App for OryvexPulseApp {
 impl OryvexPulseApp {
     fn render_masque_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
         ui.label(
-            egui::RichText::new("MASQUE & Tunnel Settings (PattN Parity)")
+            egui::RichText::new("MASQUE & Tunnel Settings")
                 .color(p.text)
                 .strong()
                 .size(15.0),
