@@ -4,7 +4,7 @@ plugins {
 }
 
 val appVersionName = (project.findProperty("appVersionName") as String?)?.trim().takeUnless { it.isNullOrEmpty() } ?: "1.0.0"
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 100
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1000000
 
 android {
     namespace = "com.oryvex.oryvexpulse"
@@ -22,26 +22,21 @@ android {
     signingConfigs {
         create("release") {
             val ks = file("oryvex-release.jks")
-            if (ks.exists()) {
-                storeFile = ks
-                storePassword = System.getenv("ORYVEX_KS_PASS") ?: "oryvex-android-release"
-                keyAlias = System.getenv("ORYVEX_KS_ALIAS") ?: "oryvex"
-                keyPassword = System.getenv("ORYVEX_KS_KEY_PASS") ?: "oryvex-android-release"
-                enableV1Signing = true
-                enableV2Signing = true
-                enableV3Signing = true
-            }
+            storeFile = ks
+            storePassword = System.getenv("ORYVEX_KS_PASS") ?: "oryvex-android-release"
+            keyAlias = System.getenv("ORYVEX_KS_ALIAS") ?: "oryvex"
+            keyPassword = System.getenv("ORYVEX_KS_KEY_PASS") ?: "oryvex-android-release"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (file("oryvex-release.jks").exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -60,7 +55,15 @@ android {
 
     packaging {
         jniLibs {
+            // Keep bundled executables extracted in nativeLibraryDir so Android permits execve().
             useLegacyPackaging = true
+            pickFirsts.add("**/libc++_shared.so")
+            // Do not let llvm-strip corrupt static Go/Rust ELF executables packaged as lib*.so.
+            keepDebugSymbols.add("**/liboryvex_aether.so")
+            keepDebugSymbols.add("**/libpsiphon_tunnel_core.so")
+            keepDebugSymbols.add("**/liblyrebird.so")
+            keepDebugSymbols.add("**/liboryvexpulse_core.so")
+            keepDebugSymbols.add("**/libhev-socks5-tunnel.so")
         }
     }
 

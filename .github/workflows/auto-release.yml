@@ -316,7 +316,7 @@ jobs:
           fi
           keytool -list -keystore android/app/oryvex-release.jks -storepass oryvex-android-release -alias oryvex >/dev/null
 
-      - name: Build Android Universal + ABI APKs (API 24+ / Android 7+ & 8+)
+      - name: Build Android Universal + ABI APKs (API 24+ / Android 7+ through Android 15+)
         env:
           REL_VER: ${{ needs.prepare-tag.outputs.version }}
         run: |
@@ -324,8 +324,9 @@ jobs:
           VER_CODE=$(python3 -c '
           import os
           parts = (os.environ["REL_VER"].split(".") + ["0","0"])[:3]
-          print(int(parts[0])*10000 + int(parts[1])*100 + int(parts[2]))
+          print(int(parts[0])*1000000 + int(parts[1])*1000 + int(parts[2]))
           ')
+          echo "Building OryvexPulse Android versionName=$REL_VER versionCode=$VER_CODE"
           for attempt in 1 2 3; do
             echo "Gradle assembleRelease attempt $attempt/3..."
             if gradle -p android assembleRelease -PappVersionName="$REL_VER" -PappVersionCode="$VER_CODE" --no-daemon --max-workers=2; then
@@ -342,6 +343,34 @@ jobs:
           cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk dist/OryvexPulse-android-arm64-v8a.apk
           cp android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk dist/OryvexPulse-android-armeabi-v7a.apk
           ls -lh dist/
+
+      - name: Verify APK Alignment, V1/V2/V3 Signatures & Badging
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          BT_DIR="$(ls -d "$SDK_ROOT/build-tools/"* 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$BT_DIR" ] || [ ! -x "$BT_DIR/apksigner" ]; then
+            echo "::error::Android SDK build-tools not found under $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using build-tools: $BT_DIR"
+          KS_PATH="android/app/oryvex-release.jks"
+          KS_PASS="${ORYVEX_KS_PASS:-oryvex-android-release}"
+          KS_ALIAS="${ORYVEX_KS_ALIAS:-oryvex}"
+          KS_KEY_PASS="${ORYVEX_KS_KEY_PASS:-oryvex-android-release}"
+
+          for apk in dist/OryvexPulse-android-universal.apk dist/OryvexPulse-android-arm64-v8a.apk dist/OryvexPulse-android-armeabi-v7a.apk; do
+            echo "=== Checking $apk ==="
+            if ! "$BT_DIR/zipalign" -c -p 4 "$apk" >/dev/null 2>&1; then
+              echo "Re-aligning and re-signing $apk..."
+              "$BT_DIR/zipalign" -f -p 4 "$apk" "${apk}.aligned"
+              mv "${apk}.aligned" "$apk"
+              "$BT_DIR/apksigner" sign                 --ks "$KS_PATH"                 --ks-pass "pass:$KS_PASS"                 --ks-key-alias "$KS_ALIAS"                 --key-pass "pass:$KS_KEY_PASS"                 --v1-signing-enabled true                 --v2-signing-enabled true                 --v3-signing-enabled true                 "$apk"
+            fi
+            "$BT_DIR/zipalign" -c -p 4 "$apk"
+            "$BT_DIR/apksigner" verify --verbose --print-certs "$apk"
+            "$BT_DIR/aapt2" dump badging "$apk" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' || true
+          done
 
       - uses: actions/upload-artifact@v4
         with:
