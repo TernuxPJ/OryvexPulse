@@ -1,0 +1,202 @@
+name: Auto Build, Bundle, Tag & Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - "LICENSE"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "SemVer bump type"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      custom_tag:
+        description: "Optional exact tag (e.g. v2.0.0)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-tag:
+    name: Auto-Increment & Push Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute & Push SemVer Tag
+        id: tag
+        run: |
+          set -euo pipefail
+          CUSTOM="${{ inputs.custom_tag }}"
+          BUMP="${{ inputs.bump || 'patch' }}"
+
+          if [ -n "$CUSTOM" ]; then
+            NEXT_TAG="$CUSTOM"
+            [[ "$NEXT_TAG" == v* ]] || NEXT_TAG="v${NEXT_TAG}"
+          else
+            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            if [ -z "$LATEST_TAG" ]; then
+              PKG_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
+              NEXT_TAG="v${PKG_VER:-1.0.0}"
+            else
+              VER="${LATEST_TAG#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+              case "$BUMP" in
+                major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+                minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+                *)     PATCH=$((PATCH + 1)) ;;
+              esac
+              NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+            fi
+          fi
+
+          git config user.name "oryvexofficial"
+          git config user.email "oryvex_official@proton.me"
+
+          if git rev-parse "$NEXT_TAG" >/dev/null 2>&1; then
+            VER="${NEXT_TAG#v}"
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+            while git rev-parse "v${MAJOR}.${MINOR}.${PATCH}" >/dev/null 2>&1; do
+              PATCH=$((PATCH + 1))
+            done
+            NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+
+          git tag -a "$NEXT_TAG" -m "Oryvex Aether ${NEXT_TAG}"
+          git push origin "$NEXT_TAG"
+          echo "Created tag: $NEXT_TAG"
+          echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & Bundle (${{ matrix.asset_name }})
+    needs: prepare-tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle_platform: windows-64
+            asset_name: OryvexAether-windows-x64
+            archive_ext: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bundle_platform: linux-64
+            asset_name: OryvexAether-linux-x64
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bundle_platform: macos-64
+            asset_name: OryvexAether-macos-x64
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bundle_platform: macos-arm64
+            asset_name: OryvexAether-macos-arm64
+            archive_ext: tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-tag.outputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libxi-dev libgl1-mesa-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev
+
+      - name: Build Oryvex Aether GUI (Rust)
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Fetch Aether Core + Psiphon + Signed Server List
+        shell: bash
+        run: |
+          bash scripts/fetch-aether-bundle.sh "${{ matrix.bundle_platform }}" "stage/${{ matrix.asset_name }}/bin"
+
+      - name: Package Release Bundle (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/oryvex-aether" "stage/${{ matrix.asset_name }}/oryvex-aether"
+          chmod +x "stage/${{ matrix.asset_name }}/oryvex-aether"
+          cp LICENSE README.md "stage/${{ matrix.asset_name }}/"
+          tar -C stage -czf "dist/${{ matrix.asset_name }}.tar.gz" "${{ matrix.asset_name }}"
+
+      - name: Package Release Bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/oryvex-aether.exe" "stage/${{ matrix.asset_name }}/oryvex-aether.exe"
+          Copy-Item LICENSE, README.md "stage/${{ matrix.asset_name }}/"
+          Compress-Archive -Path "stage/${{ matrix.asset_name }}/*" -DestinationPath "dist/${{ matrix.asset_name }}.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release (${{ needs.prepare-tag.outputs.tag }})
+    needs: [prepare-tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        working-directory: dist
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare-tag.outputs.tag }}
+          name: "Oryvex Aether ${{ needs.prepare-tag.outputs.tag }}"
+          files: dist/*
+          generate_release_notes: true
+          make_latest: true

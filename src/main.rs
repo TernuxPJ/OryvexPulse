@@ -1,0 +1,1075 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod args;
+mod config;
+mod process;
+mod psiphon;
+mod sysproxy;
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use eframe::egui;
+
+use crate::args::build_aether_args;
+use crate::config::{country_label, AetherConfig, ALL_CDN_SETS, KNOWN_COUNTRIES};
+use crate::process::{check_bundle_status, AetherProcess, CoreEvent, CorePaths};
+use crate::psiphon::download_server_list;
+use crate::sysproxy::{check_exit_ip, set_system_proxy};
+
+const MAX_LOGS: usize = 400;
+const ORYVEX_ICON_RGBA: &[u8] = include_bytes!("../branding/oryvex-aether-icon-64.rgba");
+
+fn load_window_icon() -> Arc<egui::IconData> {
+    Arc::new(egui::IconData {
+        rgba: ORYVEX_ICON_RGBA.to_vec(),
+        width: 64,
+        height: 64,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    let initial_cfg = AetherConfig::load();
+    let initial_light = initial_cfg.light_mode;
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1040.0, 860.0])
+            .with_min_inner_size([780.0, 640.0])
+            .with_icon(load_window_icon())
+            .with_title(format!("Oryvex Aether v{}", env!("CARGO_PKG_VERSION"))),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Oryvex Aether",
+        options,
+        Box::new(move |cc| {
+            apply_oryvex_theme(&cc.egui_ctx, initial_light);
+            Ok(Box::new(OryvexAetherApp::new(initial_cfg)))
+        }),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Masque,
+    Psiphon,
+    Proxy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnState {
+    Disconnected,
+    Connecting,
+    Connected,
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    panel_fill: egui::Color32,
+    top_fill: egui::Color32,
+    card_fill: egui::Color32,
+    border: egui::Color32,
+    text: egui::Color32,
+    muted: egui::Color32,
+    primary: egui::Color32,
+    success: egui::Color32,
+    warning: egui::Color32,
+    danger: egui::Color32,
+    stopped: egui::Color32,
+    neutral_fill: egui::Color32,
+    neutral_text: egui::Color32,
+}
+
+fn palette(light_mode: bool) -> Palette {
+    if light_mode {
+        Palette {
+            panel_fill: egui::Color32::from_rgb(245, 247, 252),
+            top_fill: egui::Color32::from_rgb(255, 255, 255),
+            card_fill: egui::Color32::from_rgb(255, 255, 255),
+            border: egui::Color32::from_rgb(218, 226, 239),
+            text: egui::Color32::from_rgb(15, 23, 42),
+            muted: egui::Color32::from_rgb(71, 85, 105),
+            primary: egui::Color32::from_rgb(47, 107, 255),
+            success: egui::Color32::from_rgb(22, 163, 74),
+            warning: egui::Color32::from_rgb(217, 119, 6),
+            danger: egui::Color32::from_rgb(220, 38, 38),
+            stopped: egui::Color32::from_rgb(100, 116, 139),
+            neutral_fill: egui::Color32::from_rgb(232, 238, 249),
+            neutral_text: egui::Color32::from_rgb(30, 41, 59),
+        }
+    } else {
+        // Oryvex Ink Obsidian & Royal Blue Design System
+        Palette {
+            panel_fill: egui::Color32::from_rgb(8, 10, 16),
+            top_fill: egui::Color32::from_rgb(11, 16, 28),
+            card_fill: egui::Color32::from_rgb(14, 19, 32),
+            border: egui::Color32::from_rgb(30, 41, 59),
+            text: egui::Color32::from_rgb(241, 245, 249),
+            muted: egui::Color32::from_rgb(148, 163, 184),
+            primary: egui::Color32::from_rgb(47, 107, 255),
+            success: egui::Color32::from_rgb(22, 163, 74),
+            warning: egui::Color32::from_rgb(217, 119, 6),
+            danger: egui::Color32::from_rgb(220, 38, 38),
+            stopped: egui::Color32::from_rgb(51, 65, 85),
+            neutral_fill: egui::Color32::from_rgb(22, 31, 48),
+            neutral_text: egui::Color32::from_rgb(226, 232, 240),
+        }
+    }
+}
+
+fn apply_oryvex_theme(ctx: &egui::Context, light_mode: bool) {
+    let mut visuals = if light_mode {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+
+    visuals.window_rounding = egui::Rounding::same(10.0);
+    visuals.menu_rounding = egui::Rounding::same(8.0);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(6.0);
+    visuals.widgets.inactive.rounding = egui::Rounding::same(6.0);
+    visuals.widgets.hovered.rounding = egui::Rounding::same(6.0);
+    visuals.widgets.active.rounding = egui::Rounding::same(6.0);
+
+    if light_mode {
+        visuals.panel_fill = egui::Color32::from_rgb(245, 247, 252);
+        visuals.window_fill = egui::Color32::from_rgb(255, 255, 255);
+        visuals.extreme_bg_color = egui::Color32::from_rgb(235, 240, 249);
+        visuals.faint_bg_color = egui::Color32::from_rgb(241, 245, 252);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(238, 243, 251);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(223, 234, 255);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(47, 107, 255));
+        visuals.selection.bg_fill = egui::Color32::from_rgb(47, 107, 255);
+        visuals.hyperlink_color = egui::Color32::from_rgb(37, 99, 235);
+    } else {
+        visuals.panel_fill = egui::Color32::from_rgb(8, 10, 16);
+        visuals.window_fill = egui::Color32::from_rgb(11, 16, 28);
+        visuals.extreme_bg_color = egui::Color32::from_rgb(5, 7, 12);
+        visuals.faint_bg_color = egui::Color32::from_rgb(15, 22, 36);
+        visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(14, 19, 32);
+        visuals.widgets.noninteractive.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(30, 41, 59));
+        visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::from_rgb(241, 245, 249);
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(20, 28, 46);
+        visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(36, 49, 73));
+        visuals.widgets.inactive.fg_stroke.color = egui::Color32::from_rgb(226, 232, 240);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(27, 41, 70);
+        visuals.widgets.hovered.bg_stroke =
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(47, 107, 255));
+        visuals.widgets.hovered.fg_stroke.color = egui::Color32::WHITE;
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(37, 99, 235);
+        visuals.widgets.active.fg_stroke.color = egui::Color32::WHITE;
+        visuals.selection.bg_fill = egui::Color32::from_rgb(47, 107, 255);
+        visuals.hyperlink_color = egui::Color32::from_rgb(96, 165, 250);
+    }
+
+    let mut style = (*ctx.style()).clone();
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(13.0, 7.0);
+    ctx.set_style(style);
+}
+
+fn card_frame(p: Palette) -> egui::Frame {
+    egui::Frame::default()
+        .fill(p.card_fill)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .rounding(egui::Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(14.0))
+}
+
+fn pill(ui: &mut egui::Ui, label: &str, fill: egui::Color32) {
+    egui::Frame::default()
+        .fill(fill)
+        .rounding(egui::Rounding::same(999.0))
+        .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .color(egui::Color32::WHITE)
+                    .strong()
+                    .size(12.0),
+            );
+        });
+}
+
+fn primary_button(text: &str, fill: egui::Color32) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).strong()).fill(fill)
+}
+
+struct OryvexAetherApp {
+    cfg: AetherConfig,
+    tab: SettingsTab,
+    conn_state: ConnState,
+    process: Option<AetherProcess>,
+    core_rx: Option<Receiver<CoreEvent>>,
+    ip_rx: Option<Receiver<Result<String, String>>>,
+    update_rx: Option<Receiver<Result<(usize, Vec<String>), String>>>,
+    exit_ip_label: String,
+    status_line: String,
+    logs: VecDeque<String>,
+    available_regions: Vec<String>,
+}
+
+impl OryvexAetherApp {
+    fn new(cfg: AetherConfig) -> Self {
+        let mut regions = BTreeSet::new();
+        for r in &cfg.remembered_regions {
+            if r.len() == 2 {
+                regions.insert(r.to_uppercase());
+            }
+        }
+        let mut logs = VecDeque::new();
+        let (has_aether, has_psiphon, has_dat, _) = check_bundle_status();
+        logs.push_back(format!(
+            "[oryvex-aether] Ready · core={} · psiphon={} · server_list={}",
+            if has_aether { "OK" } else { "MISSING" },
+            if has_psiphon { "OK" } else { "MISSING" },
+            if has_dat { "OK" } else { "NOT FOUND" }
+        ));
+
+        Self {
+            cfg,
+            tab: SettingsTab::Masque,
+            conn_state: ConnState::Disconnected,
+            process: None,
+            core_rx: None,
+            ip_rx: None,
+            update_rx: None,
+            exit_ip_label: "Not checked".to_string(),
+            status_line: "Ready to connect".to_string(),
+            logs,
+            available_regions: regions.into_iter().collect(),
+        }
+    }
+
+    fn push_log(&mut self, msg: impl Into<String>) {
+        self.logs.push_back(msg.into());
+        while self.logs.len() > MAX_LOGS {
+            self.logs.pop_front();
+        }
+    }
+
+    fn start_vpn(&mut self) {
+        self.cfg.save();
+        let (tx, rx) = mpsc::channel();
+        match AetherProcess::start(&self.cfg, tx) {
+            Ok(proc) => {
+                self.process = Some(proc);
+                self.core_rx = Some(rx);
+                self.conn_state = ConnState::Connecting;
+                self.status_line = format!("Connecting: {}", self.cfg.active_route_summary());
+                if self.cfg.enable_system_proxy && self.cfg.enable_http_proxy {
+                    match set_system_proxy(true, self.cfg.http_port) {
+                        Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
+                        Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
+                    }
+                }
+            }
+            Err(e) => {
+                self.conn_state = ConnState::Disconnected;
+                self.status_line = "Failed to start core".to_string();
+                self.push_log(format!("[error] {e}"));
+            }
+        }
+    }
+
+    fn stop_vpn(&mut self) {
+        if let Some(mut p) = self.process.take() {
+            p.stop();
+        }
+        self.core_rx = None;
+        self.conn_state = ConnState::Disconnected;
+        self.status_line = "Disconnected".to_string();
+        self.exit_ip_label = "Not checked".to_string();
+        if self.cfg.enable_system_proxy {
+            match set_system_proxy(false, self.cfg.http_port) {
+                Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
+                Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
+            }
+        }
+        self.push_log("[oryvex-aether] Tunnel stopped.");
+    }
+
+    fn trigger_ip_check(&mut self) {
+        if self.ip_rx.is_some() {
+            return;
+        }
+        let port = self.cfg.active_socks_port();
+        self.exit_ip_label = "Checking...".to_string();
+        let (tx, rx) = mpsc::channel();
+        self.ip_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(check_exit_ip(port));
+        });
+    }
+
+    fn trigger_psiphon_update(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let paths = CorePaths::discover();
+        let dest = paths.psiphon_dat;
+        let socks = if self.conn_state == ConnState::Connected {
+            Some(self.cfg.active_socks_port())
+        } else {
+            None
+        };
+        self.push_log(format!(
+            "[psiphon-update] Downloading official signed server list{}...",
+            if socks.is_some() { " (via active tunnel)" } else { " (direct)" }
+        ));
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(download_server_list(&dest, socks));
+        });
+    }
+
+    fn poll_background(&mut self) {
+        if let Some(rx) = &self.core_rx {
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            for ev in events {
+                match ev {
+                    CoreEvent::Log(line) => self.push_log(line),
+                    CoreEvent::Ready => {
+                        if self.conn_state != ConnState::Connected {
+                            self.conn_state = ConnState::Connected;
+                            self.status_line =
+                                format!("Connected · {}", self.cfg.active_route_summary());
+                            self.trigger_ip_check();
+                        }
+                    }
+                    CoreEvent::Regions(regs) => {
+                        let mut merged: BTreeSet<String> =
+                            self.available_regions.iter().cloned().collect();
+                        for r in regs {
+                            merged.insert(r);
+                        }
+                        self.available_regions = merged.into_iter().collect();
+                        self.cfg.remembered_regions = self.available_regions.clone();
+                        self.cfg.save();
+                    }
+                    CoreEvent::Exited(msg) => {
+                        self.push_log(msg);
+                    }
+                }
+            }
+        }
+
+        if let Some(proc) = &mut self.process {
+            if let Some(reason) = proc.try_wait() {
+                self.push_log(format!("[oryvex-aether] {reason}"));
+                self.process = None;
+                self.core_rx = None;
+                self.conn_state = ConnState::Disconnected;
+                self.status_line = "Core exited".to_string();
+                if self.cfg.enable_system_proxy {
+                    let _ = set_system_proxy(false, self.cfg.http_port);
+                }
+            }
+        }
+
+        if let Some(rx) = &self.ip_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.ip_rx = None;
+                match res {
+                    Ok(info) => {
+                        self.exit_ip_label = info.clone();
+                        self.push_log(format!("[geoip] Active exit: {info}"));
+                    }
+                    Err(e) => {
+                        self.exit_ip_label = "Probe failed".to_string();
+                        self.push_log(format!("[geoip] {e}"));
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.update_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.update_rx = None;
+                match res {
+                    Ok((count, regs)) => {
+                        self.push_log(format!(
+                            "[psiphon-update] Updated psiphon_servers.dat: {count} verified servers across {} countries.",
+                            regs.len()
+                        ));
+                        self.available_regions = regs.clone();
+                        self.cfg.remembered_regions = regs;
+                        self.cfg.save();
+                    }
+                    Err(e) => {
+                        self.push_log(format!("[psiphon-update] Failed: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    fn country_options(&self) -> Vec<String> {
+        let mut codes = Vec::new();
+        codes.push(String::new()); // Auto
+        let mut seen = BTreeSet::new();
+        for r in &self.available_regions {
+            if seen.insert(r.clone()) {
+                codes.push(r.clone());
+            }
+        }
+        for (code, _) in KNOWN_COUNTRIES {
+            if !code.is_empty() && seen.insert((*code).to_string()) {
+                codes.push((*code).to_string());
+            }
+        }
+        codes
+    }
+}
+
+impl Drop for OryvexAetherApp {
+    fn drop(&mut self) {
+        if self.process.is_some() {
+            self.stop_vpn();
+        }
+    }
+}
+
+impl eframe::App for OryvexAetherApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background();
+        apply_oryvex_theme(ctx, self.cfg.light_mode);
+        let p = palette(self.cfg.light_mode);
+
+        if self.process.is_some() || self.ip_rx.is_some() || self.update_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+
+        // Top Oryvex Header Bar
+        egui::TopBottomPanel::top("oryvex_header")
+            .frame(
+                egui::Frame::default()
+                    .fill(p.top_fill)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::symmetric(16.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::Frame::default()
+                        .fill(p.primary)
+                        .rounding(egui::Rounding::same(6.0))
+                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("ORYVEX")
+                                    .color(egui::Color32::WHITE)
+                                    .strong()
+                                    .size(12.0),
+                            );
+                        });
+
+                    ui.heading(
+                        egui::RichText::new(format!("Oryvex Aether v{}", env!("CARGO_PKG_VERSION")))
+                            .color(p.text)
+                            .strong(),
+                    );
+
+                    let (st_label, st_color) = match self.conn_state {
+                        ConnState::Connected => ("Connected", p.success),
+                        ConnState::Connecting => ("Connecting...", p.warning),
+                        ConnState::Disconnected => ("Disconnected", p.stopped),
+                    };
+                    pill(ui, st_label, st_color);
+                    pill(ui, &self.cfg.active_route_summary(), p.primary);
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
+                            self.cfg.save();
+                        }
+                        ui.hyperlink_to("oryvex.top", "https://oryvex.top");
+                    });
+                });
+            });
+
+        // Bottom Resizable Live Logs Panel
+        egui::TopBottomPanel::bottom("logs_panel")
+            .resizable(true)
+            .min_height(150.0)
+            .default_height(210.0)
+            .frame(
+                egui::Frame::default()
+                    .fill(p.panel_fill)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Live Core Logs").color(p.text).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Clear").clicked() {
+                            self.logs.clear();
+                        }
+                        if ui.button("Copy Logs").clicked() {
+                            let all: String =
+                                self.logs.iter().cloned().collect::<Vec<_>>().join("\n");
+                            ui.output_mut(|o| o.copied_text = all);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        for line in &self.logs {
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(p.muted),
+                            );
+                        }
+                    });
+            });
+
+        // Central Panel
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::default()
+                    .fill(p.panel_fill)
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    // 1. Hero Quick Connect & Country Selector Card
+                    card_frame(p).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let is_running = self.process.is_some();
+                            let btn_text = if is_running {
+                                "Disconnect"
+                            } else {
+                                "Connect VPN"
+                            };
+                            let btn_fill = if is_running { p.danger } else { p.primary };
+                            if ui
+                                .add_sized([155.0, 38.0], primary_button(btn_text, btn_fill))
+                                .clicked()
+                            {
+                                if is_running {
+                                    self.stop_vpn();
+                                } else {
+                                    self.start_vpn();
+                                }
+                            }
+
+                            ui.separator();
+
+                            // Quick Country Selector
+                            ui.label(egui::RichText::new("Exit Country:").color(p.muted));
+                            let countries = self.country_options();
+                            let selected_label = country_label(&self.cfg.psiphon_region);
+                            egui::ComboBox::from_id_source("hero_country_combo")
+                                .width(210.0)
+                                .selected_text(selected_label)
+                                .show_ui(ui, |ui| {
+                                    for code in &countries {
+                                        let lbl = country_label(code);
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.cfg.psiphon_region,
+                                                code.clone(),
+                                                lbl,
+                                            )
+                                            .changed()
+                                        {
+                                            self.cfg.save();
+                                        }
+                                    }
+                                });
+
+                            ui.separator();
+
+                            if ui
+                                .checkbox(&mut self.cfg.enable_system_proxy, "System Proxy")
+                                .changed()
+                            {
+                                self.cfg.save();
+                                if self.process.is_some() && self.cfg.enable_http_proxy {
+                                    let _ = set_system_proxy(
+                                        self.cfg.enable_system_proxy,
+                                        self.cfg.http_port,
+                                    );
+                                }
+                            }
+
+                            if ui.button("Check Exit IP").clicked() {
+                                self.trigger_ip_check();
+                            }
+
+                            if ui.button("Update Psiphon Servers").clicked() {
+                                self.trigger_psiphon_update();
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "SOCKS5: 127.0.0.1:{}",
+                                    self.cfg.active_socks_port()
+                                ))
+                                .monospace()
+                                .color(p.text),
+                            );
+                            if self.cfg.enable_http_proxy {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "HTTP: 127.0.0.1:{}",
+                                        self.cfg.http_port
+                                    ))
+                                    .monospace()
+                                    .color(p.text),
+                                );
+                            }
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(format!("Exit IP: {}", self.exit_ip_label))
+                                    .color(p.muted),
+                            );
+                            ui.separator();
+                            ui.label(egui::RichText::new(&self.status_line).color(p.muted));
+                        });
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 2. Settings Tabs Bar
+                    ui.horizontal(|ui| {
+                        for (tab, label) in [
+                            (SettingsTab::Masque, "MASQUE & Protocol"),
+                            (SettingsTab::Psiphon, "Psiphon & Country"),
+                            (SettingsTab::Proxy, "Proxy & CLI Preview"),
+                        ] {
+                            let active = self.tab == tab;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(label)
+                                    .color(if active { egui::Color32::WHITE } else { p.neutral_text })
+                                    .strong(),
+                            )
+                            .fill(if active { p.primary } else { p.neutral_fill });
+                            if ui.add(btn).clicked() {
+                                self.tab = tab;
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+
+                    // 3. Active Settings Tab Card
+                    card_frame(p).show(ui, |ui| match self.tab {
+                        SettingsTab::Masque => self.render_masque_tab(ui, p),
+                        SettingsTab::Psiphon => self.render_psiphon_tab(ui, p),
+                        SettingsTab::Proxy => self.render_proxy_tab(ui, p),
+                    });
+                });
+            });
+    }
+}
+
+impl OryvexAetherApp {
+    fn render_masque_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.label(
+            egui::RichText::new("MASQUE & Tunnel Settings (PattN Parity)")
+                .color(p.text)
+                .strong()
+                .size(15.0),
+        );
+        ui.add_space(8.0);
+
+        let mut changed = false;
+        egui::Grid::new("masque_grid")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Protocol:");
+                egui::ComboBox::from_id_source("proto_combo")
+                    .selected_text(&self.cfg.protocol)
+                    .show_ui(ui, |ui| {
+                        for val in ["masque", "wg", "gool", "mim", "wg-over-masque"] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.protocol, val.to_string(), val)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("MASQUE Transport:");
+                egui::ComboBox::from_id_source("transport_combo")
+                    .selected_text(&self.cfg.masque_transport)
+                    .show_ui(ui, |ui| {
+                        for (val, lbl) in [("h3", "HTTP/3 (QUIC)"), ("h2", "HTTP/2 (TCP)")] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.masque_transport, val.to_string(), lbl)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("MASQUE SNI:");
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut self.cfg.masque_sni).desired_width(260.0))
+                    .changed();
+                ui.end_row();
+
+                ui.label("TLS ClientHello Fragment:");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(&mut self.cfg.fragment_enabled, "Enable --fragment")
+                        .changed();
+                    ui.label("Size:");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.fragment_size)
+                                .desired_width(70.0),
+                        )
+                        .changed();
+                    ui.label("Delay (ms):");
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.fragment_delay)
+                                .desired_width(70.0),
+                        )
+                        .changed();
+                });
+                ui.end_row();
+
+                ui.label("Encrypted Client Hello (ECH):");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(&mut self.cfg.ech_enabled, "Enable --ech auto")
+                        .changed();
+                });
+                ui.end_row();
+
+                if self.cfg.ech_enabled {
+                    ui.label("ECH DoH DNS / Domain:");
+                    ui.horizontal(|ui| {
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.cfg.ech_dns)
+                                    .desired_width(210.0),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.cfg.ech_domain)
+                                    .desired_width(170.0),
+                            )
+                            .changed();
+                    });
+                    ui.end_row();
+                }
+
+                ui.label("Endpoint Scan Mode:");
+                egui::ComboBox::from_id_source("scan_combo")
+                    .selected_text(&self.cfg.scan_mode)
+                    .show_ui(ui, |ui| {
+                        for val in ["turbo", "balanced", "thorough", "verified", "ironclad"] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.scan_mode, val.to_string(), val)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Obfuscation (--noize):");
+                egui::ComboBox::from_id_source("noize_combo")
+                    .selected_text(&self.cfg.obfuscation)
+                    .show_ui(ui, |ui| {
+                        for val in [
+                            "auto",
+                            "off",
+                            "light",
+                            "firewall",
+                            "balanced",
+                            "gfw",
+                            "aggressive",
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.obfuscation, val.to_string(), val)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("IP Version (--ip):");
+                egui::ComboBox::from_id_source("ip_combo")
+                    .selected_text(&self.cfg.ip_version)
+                    .show_ui(ui, |ui| {
+                        for val in ["v4", "v6", "both"] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.ip_version, val.to_string(), val)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Custom Peer / DNS / Exit Loc:");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.peer)
+                                .hint_text("Peer ip:port (optional)")
+                                .desired_width(150.0),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.dns)
+                                .hint_text("DNS (optional)")
+                                .desired_width(120.0),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.exit_loc)
+                                .hint_text("Exit loc")
+                                .desired_width(80.0),
+                        )
+                        .changed();
+                });
+                ui.end_row();
+
+                ui.label("Quick Reconnect:");
+                changed |= ui
+                    .checkbox(&mut self.cfg.quick_reconnect, "Enable --quick-reconnect")
+                    .changed();
+                ui.end_row();
+            });
+
+        if changed {
+            self.cfg.save();
+        }
+    }
+
+    fn render_psiphon_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.label(
+            egui::RichText::new("Psiphon Country Routing & CDN Fronting")
+                .color(p.text)
+                .strong()
+                .size(15.0),
+        );
+        ui.add_space(8.0);
+
+        let mut changed = false;
+        egui::Grid::new("psiphon_grid")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Psiphon Mode Role:");
+                egui::ComboBox::from_id_source("psiphon_role_combo")
+                    .width(280.0)
+                    .selected_text(match self.cfg.psiphon_mode_role.as_str() {
+                        "chain" => "Chain: MASQUE -> Psiphon (Country Exit)",
+                        "reverse" => "Reverse: Psiphon -> MASQUE (H2)",
+                        "only" => "Psiphon Only (No MASQUE)",
+                        _ => "Off (MASQUE Only)",
+                    })
+                    .show_ui(ui, |ui| {
+                        for (val, lbl) in [
+                            ("chain", "Chain: MASQUE -> Psiphon (Country Exit)"),
+                            ("reverse", "Reverse: Psiphon -> MASQUE (H2)"),
+                            ("only", "Psiphon Only (No MASQUE)"),
+                            ("off", "Off (MASQUE Only)"),
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.cfg.psiphon_mode_role,
+                                    val.to_string(),
+                                    lbl,
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Target Country (--psiphon-region):");
+                let countries = self.country_options();
+                egui::ComboBox::from_id_source("psiphon_country_combo")
+                    .width(240.0)
+                    .selected_text(country_label(&self.cfg.psiphon_region))
+                    .show_ui(ui, |ui| {
+                        for code in &countries {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.cfg.psiphon_region,
+                                    code.clone(),
+                                    country_label(code),
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Psiphon Transport (--psiphon-mode):");
+                egui::ComboBox::from_id_source("psiphon_transport_combo")
+                    .selected_text(&self.cfg.psiphon_transport)
+                    .show_ui(ui, |ui| {
+                        for (val, lbl) in [
+                            ("auto", "Auto"),
+                            ("cdn", "CDN Fronting Only"),
+                            ("direct", "Direct Only"),
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.cfg.psiphon_transport,
+                                    val.to_string(),
+                                    lbl,
+                                )
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("CDN Fronting Sets:");
+                ui.horizontal_wrapped(|ui| {
+                    for (key, label) in ALL_CDN_SETS {
+                        let mut enabled = self.cfg.psiphon_cdn_sets.iter().any(|s| s == key);
+                        if ui.checkbox(&mut enabled, *label).changed() {
+                            if enabled {
+                                if !self.cfg.psiphon_cdn_sets.iter().any(|s| s == key) {
+                                    self.cfg.psiphon_cdn_sets.push((*key).to_string());
+                                }
+                            } else {
+                                self.cfg.psiphon_cdn_sets.retain(|s| s != key);
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Custom CDN IPs (--psiphon-cdn-ips):");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cfg.psiphon_cdn_ips)
+                            .hint_text("Comma-separated CDN edge IPs (optional)")
+                            .desired_width(300.0),
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Custom CDN SNI (--psiphon-cdn-sni):");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cfg.psiphon_cdn_sni)
+                            .hint_text("Optional fronting SNI")
+                            .desired_width(300.0),
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Signed Server List:");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(
+                            &mut self.cfg.psiphon_bundled_list,
+                            "Use verified psiphon_servers.dat",
+                        )
+                        .changed();
+                    if ui.button("Download Latest Signed List").clicked() {
+                        self.trigger_psiphon_update();
+                    }
+                });
+                ui.end_row();
+            });
+
+        if changed {
+            self.cfg.save();
+        }
+    }
+
+    fn render_proxy_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.label(
+            egui::RichText::new("Local Listeners, System Proxy & Generated Core Command")
+                .color(p.text)
+                .strong()
+                .size(15.0),
+        );
+        ui.add_space(8.0);
+
+        let mut changed = false;
+        egui::Grid::new("proxy_grid")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Core SOCKS5 Port (--bind):");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut self.cfg.bind_port).range(1024..=65535))
+                    .changed();
+                ui.end_row();
+
+                ui.label("Psiphon Chain SOCKS5 Port (--psiphon-bind):");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut self.cfg.psiphon_port).range(1024..=65535))
+                    .changed();
+                ui.end_row();
+
+                ui.label("HTTP Proxy Port:");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(&mut self.cfg.enable_http_proxy, "Enable HTTP Proxy")
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut self.cfg.http_port).range(1024..=65535))
+                        .changed();
+                });
+                ui.end_row();
+
+                ui.label("Log Level:");
+                egui::ComboBox::from_id_source("log_level_combo")
+                    .selected_text(&self.cfg.log_level)
+                    .show_ui(ui, |ui| {
+                        for lvl in ["info", "debug", "warn", "error"] {
+                            changed |= ui
+                                .selectable_value(&mut self.cfg.log_level, lvl.to_string(), lvl)
+                                .changed();
+                        }
+                    });
+                ui.end_row();
+            });
+
+        if changed {
+            self.cfg.save();
+        }
+
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new("Generated Aether CLI Preview:").color(p.muted));
+        let preview_args = build_aether_args(&self.cfg, None).join(" ");
+        let mut preview = format!("aether {preview_args}");
+        ui.add(
+            egui::TextEdit::multiline(&mut preview)
+                .font(egui::TextStyle::Monospace)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.add_space(8.0);
+        if ui.button("Reset All Settings to Defaults").clicked() {
+            let light = self.cfg.light_mode;
+            self.cfg = AetherConfig::default();
+            self.cfg.light_mode = light;
+            self.cfg.save();
+            self.push_log("[oryvex-aether] Settings reset to defaults (MASQUE + Psiphon Chain).");
+        }
+    }
+}
