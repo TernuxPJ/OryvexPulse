@@ -1,3 +1,11 @@
+<p align="center">
+  <img src="branding/oryvexpulse-256.png" width="108" height="108" alt="OryvexPulse" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/oryvexpulse-banner.webp" width="100%" alt="OryvexPulse Banner" />
+</p>
+
 # OryvexPulse
 
 **OryvexPulse** is a fast, native cross-platform desktop client (Windows, macOS, Linux) built in Rust for adaptive multi-carrier tunneling powered by **Astral Core**.
