@@ -278,6 +278,9 @@ impl OryvexPulseApp {
     }
 
     fn start_vpn(&mut self) {
+        if self.process.is_some() {
+            self.stop_vpn();
+        }
         let mut used = Vec::new();
         self.cfg.bind_port = Self::pick_random_free_port(&used);
         used.push(self.cfg.bind_port);
