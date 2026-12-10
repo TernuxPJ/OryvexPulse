@@ -257,23 +257,50 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Setup Go 1.24.3 for Android Core
-        uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version: "1.24.3"
-          cache: false
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Bundle Real Aether Core + Psiphon Servers for Android (arm64-v8a)
+      - name: Install Android NDK (r28c)
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Native Android Bionic Aether Core (arm64-v8a & armeabi-v7a)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          git clone --depth 1 https://github.com/patterniha/Aether.git "$WORK/Aether"
+          cd "$WORK/Aether"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -p 24 build --release
+          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a"
+          cp target/aarch64-linux-android/release/aether "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so"
+          cp target/armv7-linux-androideabi/release/aether "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/liboryvex_aether.so"
+          chmod 755 "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/liboryvex_aether.so"
+          rm -rf "$WORK"
+
+      - name: Bundle Psiphon Core, Lyrebird & Signed Server List for Android
         run: |
           set -euo pipefail
           mkdir -p /tmp/aether-android android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
           bash scripts/fetch-core-bundle.sh linux-arm64 /tmp/aether-android
-          cp /tmp/aether-android/core/oryvex-core android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so
           [ -f /tmp/aether-android/core/psiphon-tunnel-core ] && cp /tmp/aether-android/core/psiphon-tunnel-core android/app/src/main/jniLibs/arm64-v8a/libpsiphon_tunnel_core.so
           [ -f /tmp/aether-android/core/lyrebird ] && cp /tmp/aether-android/core/lyrebird android/app/src/main/jniLibs/arm64-v8a/liblyrebird.so
           cp /tmp/aether-android/psiphon_servers.dat android/app/src/main/assets/psiphon_servers.dat
           chmod 755 android/app/src/main/jniLibs/arm64-v8a/*.so
           rm -rf /tmp/aether-android
+
+      - name: Setup Go 1.24.3 for Android Fallback Core
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.3"
+          cache: false
 
       - name: Build OryvexPulse Android Fallback Core (arm64-v8a & armeabi-v7a)
         working-directory: android-core
@@ -287,12 +314,6 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../android/app/src/main/jniLibs/arm64-v8a/liboryvexpulse_core.so .
           CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o ../android/app/src/main/jniLibs/armeabi-v7a/liboryvexpulse_core.so .
           chmod 755 ../android/app/src/main/jniLibs/arm64-v8a/liboryvexpulse_core.so ../android/app/src/main/jniLibs/armeabi-v7a/liboryvexpulse_core.so
-
-      - name: Install Android NDK for hev-socks5-tunnel
-        id: ndk
-        uses: nttld/setup-ndk@v1
-        with:
-          ndk-version: r28c
 
       - name: Build hev-socks5-tunnel (arm64-v8a & armeabi-v7a)
         env:

@@ -172,27 +172,30 @@ class OryvexVpnService : VpnService() {
                     }
                 }.start()
 
+                LogBus.post("[vpn] Waiting for Aether + Psiphon tunnel to pass real traffic on 127.0.0.1:$SOCKS_PORT...")
                 var ready = false
-                for (i in 0 until 150) {
-                    if (stopping) return@Thread
+                val deadline = System.currentTimeMillis() + 110_000L
+                var attempt = 0
+                while (System.currentTimeMillis() < deadline && !stopping) {
                     if (!isProcAlive(proc)) {
                         LogBus.post("[core] Core exited early (code=${proc.exitValue()})")
                         break
                     }
-                    if (probePort("127.0.0.1", SOCKS_PORT)) {
+                    if (probePort("127.0.0.1", SOCKS_PORT) && probeTunnelTraffic(SOCKS_PORT, attempt)) {
                         ready = true
                         break
                     }
-                    Thread.sleep(500)
+                    attempt++
+                    try { Thread.sleep(1500) } catch (_: Throwable) {}
                 }
                 if (!ready || stopping) {
-                    LogBus.post("[vpn] Tunnel core did not become ready.")
+                    LogBus.post("[vpn] Tunnel did not pass real traffic within timeout.")
                     teardown()
                     stopSelf()
                     return@Thread
                 }
 
-                LogBus.post("[vpn] SOCKS5 127.0.0.1:$SOCKS_PORT ready. Establishing Android TUN...")
+                LogBus.post("[vpn] Real traffic verified through 127.0.0.1:$SOCKS_PORT! Establishing Android TUN...")
                 val builder = Builder()
                     .setSession("OryvexPulse")
                     .setMtu(8500)
@@ -257,6 +260,43 @@ class OryvexVpnService : VpnService() {
             Socket().use { s -> s.connect(InetSocketAddress(host, port), 350) }
             true
         }.getOrDefault(false)
+
+    private fun probeTunnelTraffic(socksPort: Int, attempt: Int): Boolean {
+        val urls = arrayOf(
+            "http://cp.cloudflare.com/generate_204",
+            "http://connectivitycheck.gstatic.com/generate_204",
+            "http://1.1.1.1/cdn-cgi/trace"
+        )
+        // Prefer local HTTP proxy (remote DNS inside tunnel) so local ISP DNS poisoning cannot break the probe
+        if (probePort("127.0.0.1", HTTP_PORT)) {
+            val httpOk = runCatching {
+                val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", HTTP_PORT))
+                val conn = (java.net.URL(urls[attempt % urls.size]).openConnection(proxy) as java.net.HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    instanceFollowRedirects = false
+                    requestMethod = "GET"
+                }
+                val code = conn.responseCode
+                conn.disconnect()
+                code in 200..399
+            }.getOrDefault(false)
+            if (httpOk) return true
+        }
+        // Fallback: direct IP probe through SOCKS5 (avoids local DNS lookup)
+        return runCatching {
+            val proxy = java.net.Proxy(java.net.Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            val conn = (java.net.URL("http://1.1.1.1/cdn-cgi/trace").openConnection(proxy) as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..399
+        }.getOrDefault(false)
+    }
 
     private fun teardown() {
         stopping = true
