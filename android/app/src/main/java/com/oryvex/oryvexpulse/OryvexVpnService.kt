@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.Os
 import androidx.core.app.NotificationCompat
 import hev.htproxy.TProxyService
 import java.io.File
@@ -33,10 +34,9 @@ class OryvexVpnService : VpnService() {
             stateListener?.invoke(newState, summary)
         }
 
-        fun start(ctx: Context, countryIso: String) {
+        fun start(ctx: Context) {
             val intent = Intent(ctx, OryvexVpnService::class.java).apply {
                 action = ACTION_START
-                putExtra("country", countryIso)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(intent)
@@ -64,9 +64,9 @@ class OryvexVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             else -> {
-                val country = intent?.getStringExtra("country") ?: ""
-                startForegroundNotif("Connecting (${if (country.isEmpty()) "Auto" else country})...")
-                startTunnel(country)
+                val cfg = PulseConfig.load(this)
+                startForegroundNotif("Connecting: ${cfg.routeBadge()}")
+                startTunnel(cfg)
                 return START_STICKY
             }
         }
@@ -95,35 +95,73 @@ class OryvexVpnService : VpnService() {
         startForeground(NOTIF_ID, notif)
     }
 
-    private fun startTunnel(countryIso: String) {
+    private fun ensureSymlink(target: File, link: File) {
+        if (!target.exists()) return
+        runCatching {
+            if (link.exists()) link.delete()
+            Os.symlink(target.absolutePath, link.absolutePath)
+        }
+    }
+
+    private fun startTunnel(cfg: PulseConfig) {
         teardown()
         stopping = false
-        val label = if (countryIso.isEmpty()) "Auto" else countryIso
-        updateState("connecting", "Connecting ($label)...")
+        val badge = cfg.routeBadge()
+        updateState("connecting", "Connecting: $badge")
 
         workerThread = Thread {
             try {
-                val nativeDir = applicationInfo.nativeLibraryDir
-                val coreBin = File(nativeDir, "liboryvexpulse_core.so")
-                if (!coreBin.exists()) {
-                    LogBus.post("[error] Native core missing: ${coreBin.absolutePath}")
+                val nativeDir = File(applicationInfo.nativeLibraryDir)
+                val dataDir = File(filesDir, "pulse-data").apply { mkdirs() }
+                val binDir = File(filesDir, "bin").apply { mkdirs() }
+
+                val aetherBin = File(nativeDir, "liboryvex_aether.so")
+                val fallbackBin = File(nativeDir, "liboryvexpulse_core.so")
+                val useAether = aetherBin.exists()
+
+                val pb: ProcessBuilder
+                if (useAether) {
+                    // Expose psiphon-tunnel-core & lyrebird under their canonical names on PATH
+                    ensureSymlink(File(nativeDir, "libpsiphon_tunnel_core.so"), File(binDir, "psiphon-tunnel-core"))
+                    ensureSymlink(File(nativeDir, "liblyrebird.so"), File(binDir, "lyrebird"))
+                    val entriesFile = if (cfg.psiphonBundledList) PulseConfig.ensurePsiphonEntries(this) else null
+                    val args = cfg.buildAetherArgs(entriesFile?.absolutePath)
+                    val cmd = mutableListOf(aetherBin.absolutePath).apply { addAll(args) }
+                    LogBus.post("[core] Launching Aether Core: ${cfg.cliPreview()}")
+                    pb = ProcessBuilder(cmd)
+                        .directory(dataDir)
+                        .redirectErrorStream(true)
+                    val env = pb.environment()
+                    val oldPath = env["PATH"] ?: "/system/bin:/system/xbin"
+                    env["PATH"] = "${binDir.absolutePath}:${nativeDir.absolutePath}:$oldPath"
+                    env["HOME"] = dataDir.absolutePath
+                    env["XDG_DATA_HOME"] = dataDir.absolutePath
+                    env["TMPDIR"] = cacheDir.absolutePath
+                    env["NO_COLOR"] = "1"
+                    env["RUST_LOG_STYLE"] = "never"
+                } else if (fallbackBin.exists()) {
+                    val cmd = mutableListOf(
+                        fallbackBin.absolutePath,
+                        "-listen", "127.0.0.1:$SOCKS_PORT",
+                        "-http-listen", "127.0.0.1:$HTTP_PORT",
+                        "-data-dir", dataDir.absolutePath
+                    )
+                    if (cfg.psiphonRegion.isNotBlank()) {
+                        cmd.add("-country")
+                        cmd.add(cfg.psiphonRegion.uppercase())
+                    }
+                    LogBus.post("[core] Launching ARMv7 Core ($badge)...")
+                    pb = ProcessBuilder(cmd)
+                        .directory(dataDir)
+                        .redirectErrorStream(true)
+                } else {
+                    LogBus.post("[error] Native core missing in ${nativeDir.absolutePath}")
                     updateState("disconnected", "Core binary missing")
                     stopSelf()
                     return@Thread
                 }
-                val dataDir = File(filesDir, "pulse-data").apply { mkdirs() }
-                val cmd = mutableListOf(
-                    coreBin.absolutePath,
-                    "-listen", "127.0.0.1:$SOCKS_PORT",
-                    "-http-listen", "127.0.0.1:$HTTP_PORT",
-                    "-data-dir", dataDir.absolutePath
-                )
-                if (countryIso.isNotEmpty()) {
-                    cmd.add("-country")
-                    cmd.add(countryIso)
-                }
-                LogBus.post("[core] Starting OryvexPulse Core ($label)...")
-                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+
+                val proc = pb.start()
                 coreProc = proc
 
                 Thread {
@@ -135,7 +173,7 @@ class OryvexVpnService : VpnService() {
                 }.start()
 
                 var ready = false
-                for (i in 0 until 90) {
+                for (i in 0 until 150) {
                     if (stopping) return@Thread
                     if (!isProcAlive(proc)) {
                         LogBus.post("[core] Core exited early (code=${proc.exitValue()})")
@@ -154,7 +192,7 @@ class OryvexVpnService : VpnService() {
                     return@Thread
                 }
 
-                LogBus.post("[vpn] SOCKS5 127.0.0.1:$SOCKS_PORT ready. Creating Android TUN...")
+                LogBus.post("[vpn] SOCKS5 127.0.0.1:$SOCKS_PORT ready. Establishing Android TUN...")
                 val builder = Builder()
                     .setSession("OryvexPulse")
                     .setMtu(8500)
@@ -198,10 +236,10 @@ class OryvexVpnService : VpnService() {
                     return@Thread
                 }
 
-                val summary = "Connected · $label (VPN Active)"
+                val summary = "Connected · $badge"
                 startForegroundNotif(summary)
                 updateState("connected", summary)
-                LogBus.post("[vpn] System-wide VPN active via hev-socks5-tunnel (API ${Build.VERSION.SDK_INT})")
+                LogBus.post("[vpn] Whole-device VPN active via hev-socks5-tunnel (API ${Build.VERSION.SDK_INT})")
             } catch (t: Throwable) {
                 LogBus.post("[error] ${t.javaClass.simpleName}: ${t.message}")
                 teardown()
@@ -216,7 +254,7 @@ class OryvexVpnService : VpnService() {
 
     private fun probePort(host: String, port: Int): Boolean =
         runCatching {
-            Socket().use { s -> s.connect(InetSocketAddress(host, port), 300) }
+            Socket().use { s -> s.connect(InetSocketAddress(host, port), 350) }
             true
         }.getOrDefault(false)
 

@@ -1,22 +1,21 @@
 package com.oryvex.oryvexpulse
 
-import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.VpnService
-import android.os.Build
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Spinner
-import android.widget.TextView
+import android.view.ViewGroup
+import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -25,27 +24,21 @@ import java.net.URL
 
 class MainActivity : AppCompatActivity() {
     companion object {
-        private const val VPN_REQ_CODE = 7701
+        private const val REQ_VPN = 4101
+        private val BG = Color.parseColor("#08080A")
+        private val CARD = Color.parseColor("#0D0D10")
+        private val INPUT_BG = Color.parseColor("#13141A")
+        private val BORDER = Color.parseColor("#1E222E")
+        private val BLUE = Color.parseColor("#2563EB")
+        private val EMERALD = Color.parseColor("#10B981")
+        private val AMBER = Color.parseColor("#F59E0B")
+        private val TEXT_PRI = Color.parseColor("#F3F4F6")
+        private val TEXT_MUT = Color.parseColor("#9CA3AF")
     }
 
-    private val bgCol = 0xFF08080A.toInt()
-    private val cardCol = 0xFF0D0D10.toInt()
-    private val borderCol = 0xFF1E293B.toInt()
-    private val royalBlue = 0xFF2563EB.toInt()
-    private val emerald = 0xFF10B981.toInt()
-    private val amber = 0xFFF59E0B.toInt()
-    private val textMain = 0xFFF8FAFC.toInt()
-    private val textMuted = 0xFF94A3B8.toInt()
-
-    private lateinit var logView: TextView
-    private lateinit var orb: Button
-    private lateinit var statusText: TextView
-    private lateinit var countrySpinner: Spinner
-    private var pendingCountryIso: String = ""
-
-    private val countryPairs = listOf(
-        "" to "Auto (Fastest)",
+    private val countries = listOf(
         "US" to "United States (US)",
+        "" to "Auto (Fastest)",
         "DE" to "Germany (DE)",
         "NL" to "Netherlands (NL)",
         "GB" to "United Kingdom (GB)",
@@ -54,260 +47,443 @@ class MainActivity : AppCompatActivity() {
         "JP" to "Japan (JP)",
         "SG" to "Singapore (SG)",
         "FI" to "Finland (FI)",
+        "CH" to "Switzerland (CH)",
         "SE" to "Sweden (SE)",
-        "CH" to "Switzerland (CH)"
+        "AT" to "Austria (AT)",
+        "PL" to "Poland (PL)"
     )
 
+    private lateinit var cfg: PulseConfig
+    private lateinit var orbBtn: Button
+    private lateinit var statusPill: TextView
+    private lateinit var routePill: TextView
+    private lateinit var orbSubLabel: TextView
+    private lateinit var ipLabel: TextView
+    private lateinit var cliPreviewText: TextView
+    private lateinit var logView: TextView
+    private lateinit var updateBanner: LinearLayout
+    private lateinit var updateText: TextView
+    private lateinit var tabMasqueBtn: Button
+    private lateinit var tabPsiphonBtn: Button
+    private lateinit var tabProxyBtn: Button
+    private lateinit var tabMasquePane: LinearLayout
+    private lateinit var tabPsiphonPane: LinearLayout
+    private lateinit var tabProxyPane: LinearLayout
+    private var latestRelease: ReleaseUpdate? = null
     private val logListener: (String) -> Unit = {
         runOnUiThread { logView.text = LogBus.snapshot() }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun cardBg(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable =
+    private fun pillBg(fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 14): GradientDrawable =
         GradientDrawable().apply {
             setColor(fill)
-            setStroke(dp(1), stroke)
             cornerRadius = dp(radiusDp).toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
         }
 
-    private fun orbBg(fill: Int, ring: Int): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(fill)
-            setStroke(dp(5), ring)
-        }
-
-    private fun lpMatch(l: Int, t: Int, r: Int, b: Int) =
-        LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { setMargins(l, t, r, b) }
-
-    private fun label(text: String, color: Int, sizeSp: Float, bold: Boolean = false) =
-        TextView(this).apply {
-            this.text = text
-            setTextColor(color)
-            textSize = sizeSp
-            if (bold) setTypeface(null, Typeface.BOLD)
-        }
-
-    private fun renderVpnState(st: String, summary: String) {
-        when (st) {
-            "connected" -> {
-                orb.text = "DISCONNECT"
-                orb.background = orbBg(emerald, 0xFF34D399.toInt())
-                statusText.text = summary.ifEmpty { "Connected (VPN Active)" }
+    private fun makeSpinner(items: List<String>, selectedIndex: Int, onSelect: (Int) -> Unit): Spinner {
+        return Spinner(this).apply {
+            background = pillBg(INPUT_BG, BORDER, 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, items) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    return (super.getView(position, convertView, parent) as TextView).apply {
+                        setTextColor(TEXT_PRI); textSize = 13f
+                    }
+                }
+                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    return (super.getDropDownView(position, convertView, parent) as TextView).apply {
+                        setTextColor(TEXT_PRI); setBackgroundColor(CARD); setPadding(dp(14), dp(10), dp(14), dp(10)); textSize = 13f
+                    }
+                }
             }
-            "connecting" -> {
-                orb.text = "CANCEL"
-                orb.background = orbBg(amber, 0xFFFBBF24.toInt())
-                statusText.text = summary.ifEmpty { "Connecting..." }
-            }
-            else -> {
-                orb.text = "CONNECT"
-                orb.background = orbBg(royalBlue, 0xFF60A5FA.toInt())
-                statusText.text = summary.ifEmpty { "Ready · Android ${Build.VERSION.RELEASE}" }
+            setSelection(selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) = onSelect(pos)
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
         }
     }
 
+    private fun makeEdit(initial: String, onChanged: (String) -> Unit): EditText = EditText(this).apply {
+        setText(initial)
+        setTextColor(TEXT_PRI)
+        setHintTextColor(TEXT_MUT)
+        textSize = 13f
+        background = pillBg(INPUT_BG, BORDER, 10)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setSingleLine(true)
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { onChanged(s?.toString() ?: "") }
+        })
+    }
+
+    private fun addFieldRow(parent: LinearLayout, label: String, control: View) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        row.addView(TextView(this).apply {
+            text = label; setTextColor(TEXT_MUT); textSize = 12f; setPadding(0, 0, 0, dp(4))
+        })
+        row.addView(control, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        parent.addView(row)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        cfg = PulseConfig.load(this)
+        val verName = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0" }.getOrDefault("1.0.0")
 
-        val versionName = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0.0"
-        }.getOrDefault("1.0.0")
-
-        val scroll = ScrollView(this).apply { setBackgroundColor(bgCol) }
+        val scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(24))
-            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(14), dp(16), dp(22))
         }
         scroll.addView(root)
 
+        // Header bar
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
-        val badge = label("ORYVEX", Color.WHITE, 11f, true).apply {
-            background = cardBg(royalBlue, royalBlue, 6)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+        header.addView(TextView(this).apply {
+            text = "ORYVEX"; setTextColor(Color.WHITE); textSize = 11f; setTypeface(null, Typeface.BOLD)
+            background = pillBg(BLUE, radiusDp = 8); setPadding(dp(9), dp(4), dp(9), dp(4))
+        })
+        header.addView(TextView(this).apply {
+            text = "  OryvexPulse v$verName"; setTextColor(TEXT_PRI); textSize = 17f; setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val checkUpdBtn = Button(this).apply {
+            text = "Updates"; isAllCaps = false; textSize = 12f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { runUpdateCheck(verName, manual = true) }
         }
-        val title = label("  OryvexPulse v$versionName", textMain, 18f, true)
-        val checkBtn = Button(this).apply {
-            text = "Updates"
-            isAllCaps = false
-            setTextColor(textMain)
-            background = cardBg(0xFF141820.toInt(), borderCol, 8)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-        header.addView(badge)
-        header.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(checkBtn)
-        root.addView(header, lpMatch(0, 0, 0, dp(10)))
+        header.addView(checkUpdBtn)
+        root.addView(header)
 
-        val updateBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = cardBg(0xFF172554.toInt(), royalBlue, 10)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        // Status pills row
+        val pillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(10))
+        }
+        statusPill = TextView(this).apply {
+            text = "Disconnected"; setTextColor(Color.WHITE); textSize = 11f; setTypeface(null, Typeface.BOLD)
+            background = pillBg(Color.parseColor("#374151"), radiusDp = 12); setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        routePill = TextView(this).apply {
+            text = cfg.routeBadge(); setTextColor(Color.WHITE); textSize = 11f; setTypeface(null, Typeface.BOLD)
+            background = pillBg(BLUE, radiusDp = 12); setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(8)
+            }
+        }
+        pillsRow.addView(statusPill); pillsRow.addView(routePill)
+        root.addView(pillsRow)
+
+        // Update banner
+        updateBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = pillBg(Color.parseColor("#172554"), BLUE, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10)); visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        updateText = TextView(this).apply {
+            setTextColor(TEXT_PRI); textSize = 12f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val dlBtn = Button(this).apply {
+            text = "Download"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE)
+            background = pillBg(BLUE, radiusDp = 8); setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener {
+                val u = latestRelease?.apkUrl ?: latestRelease?.pageUrl ?: return@setOnClickListener
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+            }
+        }
+        updateBanner.addView(updateText); updateBanner.addView(dlBtn)
+        root.addView(updateBanner)
+
+        // Centered Hero Card (matches Windows desktop layout!)
+        val heroCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            background = pillBg(CARD, BORDER, 16); setPadding(dp(16), dp(20), dp(16), dp(16))
+        }
+        orbBtn = Button(this).apply {
+            text = "CONNECT"; textSize = 17f; setTypeface(null, Typeface.BOLD); setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(BLUE); setStroke(dp(4), Color.parseColor("#60A5FA"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(136), dp(136))
+            setOnClickListener { toggleVpn() }
+        }
+        heroCard.addView(orbBtn)
+
+        orbSubLabel = TextView(this).apply {
+            text = cfg.routeBadge(); setTextColor(TEXT_MUT); textSize = 12f; gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        heroCard.addView(orbSubLabel)
+
+        // Quick action row: Check Exit IP + Update Psiphon Servers
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+        }
+        val checkIpBtn = Button(this).apply {
+            text = "Check Exit IP"; isAllCaps = false; textSize = 12f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener { checkExitIp() }
+        }
+        val updateServersBtn = Button(this).apply {
+            text = "Update Psiphon Servers"; isAllCaps = false; textSize = 12f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener { updatePsiphonServers() }
+        }
+        quickRow.addView(checkIpBtn); quickRow.addView(updateServersBtn)
+        heroCard.addView(quickRow)
+
+        ipLabel = TextView(this).apply {
+            text = "SOCKS5: 127.0.0.1:${OryvexVpnService.SOCKS_PORT}  |  HTTP: 127.0.0.1:${OryvexVpnService.HTTP_PORT}  |  Exit IP: Not checked"
+            setTextColor(TEXT_MUT); textSize = 11f; gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
+        }
+        heroCard.addView(ipLabel)
+        root.addView(heroCard)
+
+        // 3 Windows-style Settings Tabs
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(14), 0, dp(10))
+        }
+        fun makeTabBtn(title: String, idx: Int): Button = Button(this).apply {
+            text = title; isAllCaps = false; textSize = 11.5f; setTextColor(TEXT_PRI)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) leftMargin = dp(6)
+            }
+            setOnClickListener { selectTab(idx) }
+        }
+        tabMasqueBtn = makeTabBtn("MASQUE & Protocol", 0)
+        tabPsiphonBtn = makeTabBtn("Psiphon & Country", 1)
+        tabProxyBtn = makeTabBtn("Proxy & CLI", 2)
+        tabBar.addView(tabMasqueBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn)
+        root.addView(tabBar)
+
+        // Tab 0: MASQUE & Protocol
+        tabMasquePane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val protocols = listOf("masque", "wg", "gool", "wg-over-masque", "mim")
+        addFieldRow(tabMasquePane, "Protocol", makeSpinner(protocols, protocols.indexOf(cfg.protocol).coerceAtLeast(0)) {
+            cfg.protocol = protocols[it]; onConfigChanged()
+        })
+        val transports = listOf("h2", "h3")
+        addFieldRow(tabMasquePane, "MASQUE Transport", makeSpinner(transports, transports.indexOf(cfg.masqueTransport).coerceAtLeast(0)) {
+            cfg.masqueTransport = transports[it]; onConfigChanged()
+        })
+        addFieldRow(tabMasquePane, "MASQUE SNI", makeEdit(cfg.masqueSni) {
+            cfg.masqueSni = it; onConfigChanged()
+        })
+        tabMasquePane.addView(CheckBox(this).apply {
+            text = "Enable TLS ClientHello Fragment (--fragment)"; isChecked = cfg.fragmentEnabled; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.fragmentEnabled = checked; onConfigChanged() }
+        })
+        val fragRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val sizeBox = makeEdit(cfg.fragmentSize) { cfg.fragmentSize = it; onConfigChanged() }
+        val delayBox = makeEdit(cfg.fragmentDelay) { cfg.fragmentDelay = it; onConfigChanged() }
+        fragRow.addView(sizeBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        fragRow.addView(delayBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        addFieldRow(tabMasquePane, "Fragment Size (bytes) / Delay (ms)", fragRow)
+        tabMasquePane.addView(CheckBox(this).apply {
+            text = "Enable Encrypted Client Hello (--ech auto)"; isChecked = cfg.echEnabled; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.echEnabled = checked; onConfigChanged() }
+        })
+        val scans = listOf("balanced", "fast", "thorough", "off")
+        addFieldRow(tabMasquePane, "Endpoint Scan Mode", makeSpinner(scans, scans.indexOf(cfg.scanMode).coerceAtLeast(0)) {
+            cfg.scanMode = scans[it]; onConfigChanged()
+        })
+        root.addView(tabMasquePane)
+
+        // Tab 1: Psiphon & Country
+        tabPsiphonPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
-        val updateLabel = label("", Color.WHITE, 13f, true)
-        val updateAction = Button(this).apply {
-            text = "Download"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = cardBg(royalBlue, royalBlue, 8)
-        }
-        updateBanner.addView(updateLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        updateBanner.addView(updateAction)
-        root.addView(updateBanner, lpMatch(0, 0, 0, dp(12)))
+        val roles = listOf("chain", "reverse", "only", "off")
+        addFieldRow(tabPsiphonPane, "Psiphon Role", makeSpinner(roles, roles.indexOf(cfg.psiphonRole).coerceAtLeast(0)) {
+            cfg.psiphonRole = roles[it]; onConfigChanged()
+        })
+        val pTrans = listOf("direct", "cdn")
+        addFieldRow(tabPsiphonPane, "Psiphon Transport", makeSpinner(pTrans, pTrans.indexOf(cfg.psiphonTransport).coerceAtLeast(0)) {
+            cfg.psiphonTransport = pTrans[it]; onConfigChanged()
+        })
+        val cIdx = countries.indexOfFirst { it.first.equals(cfg.psiphonRegion, ignoreCase = true) }.coerceAtLeast(0)
+        addFieldRow(tabPsiphonPane, "Exit Country", makeSpinner(countries.map { it.second }, cIdx) {
+            cfg.psiphonRegion = countries[it].first; onConfigChanged()
+        })
+        tabPsiphonPane.addView(CheckBox(this).apply {
+            text = "Use Bundled Signed Psiphon Server List"; isChecked = cfg.psiphonBundledList; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.psiphonBundledList = checked; onConfigChanged() }
+        })
+        root.addView(tabPsiphonPane)
 
-        val heroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            background = cardBg(cardCol, borderCol, 16)
-            setPadding(dp(16), dp(22), dp(16), dp(22))
+        // Tab 2: Proxy & CLI Preview
+        tabProxyPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
         }
-        statusText = label("Ready · Android ${Build.VERSION.RELEASE}", textMuted, 13f).apply {
-            gravity = Gravity.CENTER
+        cliPreviewText = TextView(this).apply {
+            text = cfg.cliPreview(); setTextColor(Color.parseColor("#93C5FD")); textSize = 11.5f; typeface = Typeface.MONOSPACE
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(10), dp(10), dp(10), dp(10))
         }
-        orb = Button(this).apply {
-            text = "CONNECT"
-            isAllCaps = true
-            textSize = 15f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = orbBg(royalBlue, 0xFF60A5FA.toInt())
-        }
-        heroCard.addView(orb, LinearLayout.LayoutParams(dp(150), dp(150)))
-        heroCard.addView(statusText, lpMatch(0, dp(14), 0, 0))
-        root.addView(heroCard, lpMatch(0, 0, 0, dp(14)))
+        addFieldRow(tabProxyPane, "Effective Aether Core Command", cliPreviewText)
+        root.addView(tabProxyPane)
 
-        val settingsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg(cardCol, borderCol, 14)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+        // Live Core Logs card
+        val logHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, dp(6))
         }
-        countrySpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                countryPairs.map { it.second }
-            )
-            background = cardBg(0xFF141820.toInt(), borderCol, 10)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        val ipBtn = Button(this).apply {
-            text = "Check Exit IP"
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = cardBg(0xFF1E293B.toInt(), borderCol, 10)
+        logHeader.addView(TextView(this).apply {
+            text = "Live Core Logs"; setTextColor(TEXT_PRI); textSize = 13f; setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        logHeader.addView(Button(this).apply {
+            text = "Copy"; isAllCaps = false; textSize = 11f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 8); setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener {
-                LogBus.post("[geoip] Checking exit IP...")
-                Thread {
-                    val res = runCatching {
-                        val proxy = if (OryvexVpnService.state == "connected") {
-                            Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", OryvexVpnService.HTTP_PORT))
-                        } else {
-                            Proxy.NO_PROXY
-                        }
-                        val conn = (URL("https://api.ipify.org").openConnection(proxy) as HttpURLConnection).apply {
-                            connectTimeout = 8000
-                            readTimeout = 8000
-                        }
-                        conn.inputStream.bufferedReader().use { it.readText().trim() }
-                    }
-                    res.onSuccess { ip -> LogBus.post("[geoip] Exit IP: $ip") }
-                        .onFailure { e -> LogBus.post("[geoip] Failed: ${e.message}") }
-                }.start()
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("OryvexPulse Logs", LogBus.snapshot()))
+                Toast.makeText(this@MainActivity, "Logs copied", Toast.LENGTH_SHORT).show()
             }
-        }
-        settingsCard.addView(label("Exit Country", textMuted, 12f))
-        settingsCard.addView(countrySpinner, lpMatch(0, dp(4), 0, dp(10)))
-        settingsCard.addView(label("Local SOCKS5: 127.0.0.1:8726 · HTTP: 127.0.0.1:8727", textMuted, 11f), lpMatch(0, 0, 0, dp(10)))
-        settingsCard.addView(ipBtn, lpMatch(0, 0, 0, 0))
-        root.addView(settingsCard, lpMatch(0, 0, 0, dp(14)))
+        })
+        logHeader.addView(Button(this).apply {
+            text = "Clear"; isAllCaps = false; textSize = 11f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 8); setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) }
+            setOnClickListener { LogBus.clear(); logView.text = "" }
+        })
+        root.addView(logHeader)
 
-        val logsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg(cardCol, borderCol, 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        logsCard.addView(label("Live Core Logs", textMain, 13f, true), lpMatch(0, 0, 0, dp(6)))
         logView = TextView(this).apply {
-            setTextColor(textMuted)
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            text = LogBus.snapshot()
+            setTextColor(Color.parseColor("#D1D5DB")); textSize = 11f; typeface = Typeface.MONOSPACE
+            background = pillBg(CARD, BORDER, 12); setPadding(dp(12), dp(10), dp(12), dp(10))
+            minLines = 7; text = LogBus.snapshot().ifEmpty { "[ready] Aether Core + Psiphon Android 7.0+/8.0+ Universal ready." }
         }
-        logsCard.addView(logView, lpMatch(0, 0, 0, 0))
-        root.addView(logsCard, lpMatch(0, 0, 0, 0))
-
-        LogBus.addListener(logListener)
-        OryvexVpnService.stateListener = { st, sum -> runOnUiThread { renderVpnState(st, sum) } }
-        renderVpnState(OryvexVpnService.state, OryvexVpnService.activeSummary)
-
-        if (LogBus.snapshot().isEmpty()) {
-            LogBus.post("[init] OryvexPulse v$versionName · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-        }
-
-        orb.setOnClickListener {
-            if (OryvexVpnService.state == "disconnected") {
-                pendingCountryIso = countryPairs[countrySpinner.selectedItemPosition].first
-                val prep = VpnService.prepare(this)
-                if (prep != null) {
-                    @Suppress("DEPRECATION")
-                    startActivityForResult(prep, VPN_REQ_CODE)
-                } else {
-                    OryvexVpnService.start(this, pendingCountryIso)
-                }
-            } else {
-                OryvexVpnService.stop(this)
-            }
-        }
-
-        fun runUpdateCheck(manual: Boolean) {
-            if (manual) LogBus.post("[updater] Checking GitHub releases for TernuxPJ/OryvexPulse...")
-            Thread {
-                val res = UpdateChecker.check(versionName)
-                runOnUiThread {
-                    res.onSuccess { upd ->
-                        if (upd != null) {
-                            updateLabel.text = "New version v${upd.version} available"
-                            updateBanner.visibility = View.VISIBLE
-                            updateAction.setOnClickListener {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.apkUrl ?: upd.pageUrl)))
-                            }
-                            LogBus.post("[updater] Update available: v${upd.version}")
-                        } else if (manual) {
-                            LogBus.post("[updater] Up to date (v$versionName)")
-                        }
-                    }.onFailure { err ->
-                        if (manual) LogBus.post("[updater] Check failed: ${err.message}")
-                    }
-                }
-            }.start()
-        }
-        checkBtn.setOnClickListener { runUpdateCheck(true) }
-        runUpdateCheck(false)
+        root.addView(logView)
 
         setContentView(scroll)
+        selectTab(0)
+        OryvexVpnService.stateListener = { st, summary -> runOnUiThread { renderState(st, summary) } }
+        LogBus.addListener(logListener)
+        renderState(OryvexVpnService.state, OryvexVpnService.activeSummary)
+        runUpdateCheck(verName, manual = false)
+    }
+
+    private fun onConfigChanged() {
+        cfg.save(this)
+        routePill.text = cfg.routeBadge()
+        orbSubLabel.text = cfg.routeBadge()
+        cliPreviewText.text = cfg.cliPreview()
+    }
+
+    private fun selectTab(idx: Int) {
+        tabMasquePane.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabPsiphonPane.visibility = if (idx == 1) View.VISIBLE else View.GONE
+        tabProxyPane.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabMasqueBtn.background = pillBg(if (idx == 0) BLUE else INPUT_BG, if (idx == 0) BLUE else BORDER, 10)
+        tabPsiphonBtn.background = pillBg(if (idx == 1) BLUE else INPUT_BG, if (idx == 1) BLUE else BORDER, 10)
+        tabProxyBtn.background = pillBg(if (idx == 2) BLUE else INPUT_BG, if (idx == 2) BLUE else BORDER, 10)
+    }
+
+    private fun toggleVpn() {
+        if (OryvexVpnService.state == "connected" || OryvexVpnService.state == "connecting") {
+            OryvexVpnService.stop(this)
+            return
+        }
+        cfg.save(this)
+        val prep = VpnService.prepare(this)
+        if (prep != null) startActivityForResult(prep, REQ_VPN) else OryvexVpnService.start(this)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == VPN_REQ_CODE) {
-            if (resultCode == Activity.RESULT_OK) {
-                OryvexVpnService.start(this, pendingCountryIso)
-            } else {
-                LogBus.post("[vpn] VPN permission denied by user.")
-            }
+        if (requestCode == REQ_VPN && resultCode == RESULT_OK) OryvexVpnService.start(this)
+    }
+
+    private fun renderState(state: String, summary: String) {
+        val (label, bgColor, ringColor, pillColor) = when (state) {
+            "connected" -> arrayOf("DISCONNECT", EMERALD, Color.parseColor("#6EE7B7"), EMERALD)
+            "connecting" -> arrayOf("CANCEL", AMBER, Color.parseColor("#FDE68A"), AMBER)
+            else -> arrayOf("CONNECT", BLUE, Color.parseColor("#60A5FA"), Color.parseColor("#374151"))
         }
+        orbBtn.text = label as String
+        orbBtn.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL; setColor(bgColor as Int); setStroke(dp(4), ringColor as Int)
+        }
+        statusPill.text = when (state) {
+            "connected" -> "Connected"
+            "connecting" -> "Connecting..."
+            else -> "Disconnected"
+        }
+        statusPill.background = pillBg(pillColor as Int, radiusDp = 12)
+        orbSubLabel.text = summary.ifEmpty { cfg.routeBadge() }
+    }
+
+    private fun checkExitIp() {
+        ipLabel.text = "Checking exit IP..."
+        Thread {
+            val res = runCatching {
+                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", OryvexVpnService.SOCKS_PORT))
+                val conn = (URL("https://api.ipify.org").openConnection(proxy) as HttpURLConnection).apply {
+                    connectTimeout = 10_000; readTimeout = 10_000
+                }
+                conn.inputStream.bufferedReader().use { it.readText().trim() }
+            }.getOrElse { "Unavailable (${it.message})" }
+            runOnUiThread {
+                ipLabel.text = "SOCKS5: 127.0.0.1:${OryvexVpnService.SOCKS_PORT}  |  Exit IP: $res"
+            }
+        }.start()
+    }
+
+    private fun updatePsiphonServers() {
+        LogBus.post("[psiphon] Downloading official signed Psiphon server list...")
+        Thread {
+            val res = PulseConfig.downloadPsiphonServers(this)
+            runOnUiThread {
+                res.onSuccess { count ->
+                    LogBus.post("[psiphon] Updated $count verified Psiphon server entries.")
+                    Toast.makeText(this, "Updated $count Psiphon servers", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    LogBus.post("[psiphon] Update failed: ${err.message}")
+                    Toast.makeText(this, "Update failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun runUpdateCheck(currentVer: String, manual: Boolean) {
+        Thread {
+            val res = UpdateChecker.check(currentVer)
+            runOnUiThread {
+                res.onSuccess { rel ->
+                    if (rel != null) {
+                        latestRelease = rel
+                        updateText.text = "New update available: v${rel.version}"
+                        updateBanner.visibility = View.VISIBLE
+                    } else if (manual) {
+                        Toast.makeText(this, "You are on the latest version (v$currentVer)", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure { err ->
+                    if (manual) Toast.makeText(this, "Update check failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     override fun onDestroy() {

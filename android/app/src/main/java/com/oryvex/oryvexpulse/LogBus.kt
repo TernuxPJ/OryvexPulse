@@ -9,8 +9,13 @@ object LogBus {
     @Synchronized
     fun post(msg: String) {
         lines.addLast(msg)
-        while (lines.size > 120) lines.removeFirst()
+        while (lines.size > 200) lines.removeFirst()
         for (l in listeners) l(msg)
+    }
+
+    @Synchronized
+    fun clear() {
+        lines.clear()
     }
 
     @Synchronized

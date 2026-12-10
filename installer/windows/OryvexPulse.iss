@@ -66,7 +66,19 @@ Name: "{autodesktop}\OryvexPulse"; Filename: "{app}\oryvexpulse.exe"; IconFilena
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated; Tasks: defenderexcl
-Filename: "{app}\oryvexpulse.exe"; Description: "Launch OryvexPulse"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\oryvexpulse.exe"; Description: "Launch OryvexPulse"; Flags: nowait postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM oryvexpulse.exe /IM oryvex-core.exe /IM psiphon-tunnel-core.exe /IM lyrebird.exe"; Flags: runhidden; RunOnceId: "KillOryvexPulseOnUninstall"
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // Stop any running app or core processes so in-place upgrades overwrite files cleanly
+  // without requiring the user to uninstall the previous version.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM oryvexpulse.exe /IM oryvex-core.exe /IM psiphon-tunnel-core.exe /IM lyrebird.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+  Result := '';
+end;

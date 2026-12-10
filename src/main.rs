@@ -334,11 +334,9 @@ impl OryvexPulseApp {
         self.conn_state = ConnState::Disconnected;
         self.status_line = "Disconnected".to_string();
         self.exit_ip_label = "Not checked".to_string();
-        if self.cfg.enable_system_proxy {
-            match set_system_proxy(false, self.cfg.http_port) {
-                Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
-                Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
-            }
+        match set_system_proxy(false, self.cfg.http_port) {
+            Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
+            Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
         }
         self.push_log("[oryvexpulse] Tunnel stopped.");
     }
@@ -532,13 +530,15 @@ impl OryvexPulseApp {
 
 impl Drop for OryvexPulseApp {
     fn drop(&mut self) {
-        if self.process.is_some() {
-            self.stop_vpn();
-        }
+        self.stop_vpn();
     }
 }
 
 impl eframe::App for OryvexPulseApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_vpn();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background();
         apply_oryvex_theme(ctx, self.cfg.light_mode);

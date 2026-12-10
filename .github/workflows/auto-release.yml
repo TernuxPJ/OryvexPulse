@@ -263,7 +263,19 @@ jobs:
           go-version: "1.24.3"
           cache: false
 
-      - name: Build OryvexPulse Android Core (arm64-v8a & armeabi-v7a)
+      - name: Bundle Real Aether Core + Psiphon Servers for Android (arm64-v8a)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/aether-android android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
+          bash scripts/fetch-core-bundle.sh linux-arm64 /tmp/aether-android
+          cp /tmp/aether-android/core/oryvex-core android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so
+          [ -f /tmp/aether-android/core/psiphon-tunnel-core ] && cp /tmp/aether-android/core/psiphon-tunnel-core android/app/src/main/jniLibs/arm64-v8a/libpsiphon_tunnel_core.so
+          [ -f /tmp/aether-android/core/lyrebird ] && cp /tmp/aether-android/core/lyrebird android/app/src/main/jniLibs/arm64-v8a/liblyrebird.so
+          cp /tmp/aether-android/psiphon_servers.dat android/app/src/main/assets/psiphon_servers.dat
+          chmod 755 android/app/src/main/jniLibs/arm64-v8a/*.so
+          rm -rf /tmp/aether-android
+
+      - name: Build OryvexPulse Android Fallback Core (arm64-v8a & armeabi-v7a)
         working-directory: android-core
         env:
           GOTOOLCHAIN: local
@@ -297,9 +309,12 @@ jobs:
           rm -rf "$WORK"
           ls -lh android/app/src/main/jniLibs/*/*.so
 
-      - name: Generate Release Signing Keystore
+      - name: Ensure Persistent Release Signing Keystore
         run: |
-          keytool -genkeypair -v             -keystore android/app/oryvex-release.jks             -alias oryvex             -keyalg RSA -keysize 2048 -validity 10000             -storepass oryvex-android-release             -keypass oryvex-android-release             -dname "CN=Oryvex, OU=Mobile, O=Oryvex, L=Global, S=NA, C=US"
+          if [ ! -f android/app/oryvex-release.jks ]; then
+            keytool -genkeypair -v -keystore android/app/oryvex-release.jks -alias oryvex -keyalg RSA -keysize 2048 -validity 10000 -storepass oryvex-android-release -keypass oryvex-android-release -dname "CN=OryvexPulse, OU=Mobile, O=Oryvex, L=Global, S=NA, C=US"
+          fi
+          keytool -list -keystore android/app/oryvex-release.jks -storepass oryvex-android-release -alias oryvex >/dev/null
 
       - name: Build Android Universal + ABI APKs (API 24+ / Android 7+ & 8+)
         env:

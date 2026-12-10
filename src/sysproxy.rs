@@ -71,6 +71,8 @@ public static class WinInetRefresh {
         format!(
             "$path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'\n\
              Set-ItemProperty -Path $path -Name ProxyEnable -Value 0\n\
+             Remove-ItemProperty -Path $path -Name ProxyServer -ErrorAction SilentlyContinue\n\
+             Remove-ItemProperty -Path $path -Name ProxyOverride -ErrorAction SilentlyContinue\n\
              {refresh}"
         )
     };
