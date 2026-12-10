@@ -347,7 +347,17 @@ jobs:
           parts = (os.environ["REL_VER"].split(".") + ["0","0"])[:3]
           print(int(parts[0])*10000 + int(parts[1])*100 + int(parts[2]))
           ')
-          gradle -p android assembleRelease             -PappVersionName="$REL_VER"             -PappVersionCode="$VER_CODE"             --no-daemon
+          for attempt in 1 2 3; do
+            echo "Gradle assembleRelease attempt $attempt/3..."
+            if gradle -p android assembleRelease -PappVersionName="$REL_VER" -PappVersionCode="$VER_CODE" --no-daemon --max-workers=2; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Gradle assembleRelease failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-universal-release.apk dist/OryvexPulse-android-universal.apk
           cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk dist/OryvexPulse-android-arm64-v8a.apk
