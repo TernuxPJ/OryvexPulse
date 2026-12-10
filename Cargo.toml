@@ -1,8 +1,8 @@
 [package]
 name = "oryvexpulse"
-version = "1.0.12"
+version = "1.0.0"
 edition = "2021"
-description = "OryvexPulse — Native Rust Ink Obsidian GUI VPN combining MASQUE + Psiphon with full country selection and PattN-compatible controls"
+description = "OryvexPulse — Native Rust Ink Obsidian GUI VPN combining MASQUE + Psiphon with full country selection"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
@@ -17,6 +17,9 @@ flate2 = "1"
 base64 = "0.22"
 sha2 = "0.10"
 ureq = { version = "2", features = ["json", "socks-proxy"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 panic = "abort"

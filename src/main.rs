@@ -5,6 +5,7 @@ mod config;
 mod process;
 mod psiphon;
 mod sysproxy;
+mod updater;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::mpsc::{self, Receiver};
@@ -19,6 +20,7 @@ use crate::config::{country_label, PulseConfig, ALL_CDN_SETS, KNOWN_COUNTRIES};
 use crate::process::{check_bundle_status, PulseProcess, CoreEvent, CorePaths};
 use crate::psiphon::download_server_list;
 use crate::sysproxy::{check_exit_ip, set_system_proxy};
+use crate::updater::{check_latest_release, download_and_launch_installer, open_url, ReleaseUpdate, UpdateCheckOutcome};
 
 const MAX_LOGS: usize = 400;
 const ORYVEXPULSE_ICON_RGBA: &[u8] = include_bytes!("../branding/oryvexpulse-icon-64.rgba");
@@ -50,7 +52,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             apply_oryvex_theme(&cc.egui_ctx, initial_light);
-            Ok(Box::new(OryvexPulseApp::new(initial_cfg)))
+            Ok(Box::new(OryvexPulseApp::new(initial_cfg).with_startup_update_check()))
         }),
     )
 }
@@ -218,6 +220,10 @@ struct OryvexPulseApp {
     status_line: String,
     logs: VecDeque<String>,
     available_regions: Vec<String>,
+    app_update_rx: Option<Receiver<UpdateCheckOutcome>>,
+    app_dl_rx: Option<Receiver<Result<String, String>>>,
+    available_update: Option<ReleaseUpdate>,
+    app_update_status: String,
 }
 
 impl OryvexPulseApp {
@@ -249,6 +255,48 @@ impl OryvexPulseApp {
             status_line: "Ready to connect".to_string(),
             logs,
             available_regions: regions.into_iter().collect(),
+            app_update_rx: None,
+            app_dl_rx: None,
+            available_update: None,
+            app_update_status: String::new(),
+        }
+    }
+
+    fn with_startup_update_check(mut self) -> Self {
+        self.start_app_update_check(false);
+        self
+    }
+
+    fn start_app_update_check(&mut self, manual: bool) {
+        if self.app_update_rx.is_some() {
+            return;
+        }
+        if manual {
+            self.app_update_status = "Checking for updates...".to_string();
+            self.push_log("[updater] Checking GitHub releases for OryvexPulse...");
+        }
+        let (tx, rx) = mpsc::channel();
+        self.app_update_rx = Some(rx);
+        let cur = env!("CARGO_PKG_VERSION").to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(check_latest_release(&cur));
+        });
+    }
+
+    fn trigger_install_update(&mut self, upd: ReleaseUpdate) {
+        if let (Some(url), Some(name)) = (upd.installer_url.clone(), upd.installer_name.clone()) {
+            if self.app_dl_rx.is_some() {
+                return;
+            }
+            self.app_update_status = format!("Downloading {name}...");
+            self.push_log(format!("[updater] Downloading {name}..."));
+            let (tx, rx) = mpsc::channel();
+            self.app_dl_rx = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(download_and_launch_installer(&url, &name));
+            });
+        } else {
+            open_url(&upd.page_url);
         }
     }
 
@@ -402,6 +450,47 @@ impl OryvexPulseApp {
             }
         }
 
+        if let Some(rx) = &self.app_update_rx {
+            if let Ok(outcome) = rx.try_recv() {
+                self.app_update_rx = None;
+                match outcome {
+                    UpdateCheckOutcome::Available(upd) => {
+                        self.app_update_status = format!("Update v{} available", upd.version);
+                        self.push_log(format!("[updater] New release available: v{}", upd.version));
+                        self.available_update = Some(upd);
+                    }
+                    UpdateCheckOutcome::UpToDate(v) => {
+                        if !self.app_update_status.is_empty() {
+                            self.app_update_status = format!("Up to date (v{v})");
+                        }
+                        self.available_update = None;
+                    }
+                    UpdateCheckOutcome::Error(err) => {
+                        if !self.app_update_status.is_empty() {
+                            self.app_update_status = "Update check failed".to_string();
+                        }
+                        self.push_log(format!("[updater] {err}"));
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.app_dl_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.app_dl_rx = None;
+                match res {
+                    Ok(path) => {
+                        self.app_update_status = "Installer launched".to_string();
+                        self.push_log(format!("[updater] Launched installer: {path}"));
+                    }
+                    Err(e) => {
+                        self.app_update_status = "Download failed".to_string();
+                        self.push_log(format!("[updater] {e}"));
+                    }
+                }
+            }
+        }
+
         if let Some(rx) = &self.update_rx {
             if let Ok(res) = rx.try_recv() {
                 self.update_rx = None;
@@ -455,7 +544,7 @@ impl eframe::App for OryvexPulseApp {
         apply_oryvex_theme(ctx, self.cfg.light_mode);
         let p = palette(self.cfg.light_mode);
 
-        if self.process.is_some() || self.ip_rx.is_some() || self.update_rx.is_some() {
+        if self.process.is_some() || self.ip_rx.is_some() || self.update_rx.is_some() || self.app_update_rx.is_some() || self.app_dl_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
 
@@ -493,6 +582,23 @@ impl eframe::App for OryvexPulseApp {
                             if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
                                 self.cfg.save();
                             }
+                            let checking = self.app_update_rx.is_some();
+                            if ui
+                                .add_enabled(
+                                    !checking,
+                                    egui::Button::new(if checking { "Checking..." } else { "Check Updates" }),
+                                )
+                                .clicked()
+                            {
+                                self.start_app_update_check(true);
+                            }
+                            if !self.app_update_status.is_empty() && self.available_update.is_none() {
+                                ui.label(
+                                    egui::RichText::new(&self.app_update_status)
+                                        .color(p.muted)
+                                        .size(12.0),
+                                );
+                            }
                         });
                     });
                     ui.add_space(6.0);
@@ -505,6 +611,45 @@ impl eframe::App for OryvexPulseApp {
                         pill(ui, st_label, st_color);
                         pill(ui, &self.cfg.active_route_summary(), p.primary);
                     });
+                    if let Some(upd) = self.available_update.clone() {
+                        ui.add_space(8.0);
+                        egui::Frame::default()
+                            .fill(egui::Color32::from_rgb(23, 37, 84))
+                            .stroke(egui::Stroke::new(1.0, p.primary))
+                            .rounding(egui::Rounding::same(8.0))
+                            .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "New version v{} is available",
+                                            upd.version
+                                        ))
+                                        .color(egui::Color32::WHITE)
+                                        .strong(),
+                                    );
+                                    let btn_label = if self.app_dl_rx.is_some() {
+                                        "Downloading..."
+                                    } else if upd.installer_url.is_some() {
+                                        "Download & Install"
+                                    } else {
+                                        "Open Release"
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            self.app_dl_rx.is_none(),
+                                            primary_button(btn_label, p.primary),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.trigger_install_update(upd.clone());
+                                    }
+                                    if ui.button("Release Notes").clicked() {
+                                        open_url(&upd.page_url);
+                                    }
+                                });
+                            });
+                    }
                 });
             });
 

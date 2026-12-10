@@ -23,6 +23,11 @@ AppSupportURL=https://github.com/TernuxPJ/OryvexPulse/issues
 AppUpdatesURL=https://github.com/TernuxPJ/OryvexPulse/releases
 DefaultDirName={autopf}\OryvexPulse
 DefaultGroupName=OryvexPulse
+UsePreviousAppDir=yes
+DisableWelcomePage=no
+DisableDirPage=no
+DisableReadyPage=no
+DisableFinishedPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
@@ -30,9 +35,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OUT_DIR}
 OutputBaseFilename={#OUT_BASE}
 SetupIconFile=assets\app.ico
-UninstallDisplayIcon={app}\oryvexpulse.exe
+UninstallDisplayIcon={app}\oryvexpulse.ico
 WizardStyle=modern
 WizardResizable=yes
+WizardImageStretch=yes
 WizardImageFile=assets\inno-welcome.bmp
 WizardSmallImageFile=assets\inno-small.bmp
 Compression=lzma2/max
@@ -52,10 +58,11 @@ Name: "defenderexcl"; Description: "Add Windows Defender exclusion for OryvexPul
 
 [Files]
 Source: "{#SOURCE_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "assets\app.ico"; DestDir: "{app}"; DestName: "oryvexpulse.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\OryvexPulse"; Filename: "{app}\oryvexpulse.exe"
-Name: "{autodesktop}\OryvexPulse"; Filename: "{app}\oryvexpulse.exe"; Tasks: desktopicon
+Name: "{autoprograms}\OryvexPulse"; Filename: "{app}\oryvexpulse.exe"; IconFilename: "{app}\oryvexpulse.ico"
+Name: "{autodesktop}\OryvexPulse"; Filename: "{app}\oryvexpulse.exe"; IconFilename: "{app}\oryvexpulse.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command ""try {{ Add-MpPreference -ExclusionPath '{app}' -ErrorAction SilentlyContinue }} catch {{}}"""; Flags: runhidden waituntilterminated; Tasks: defenderexcl
