@@ -37,22 +37,10 @@ class MainActivity : AppCompatActivity() {
         private val TEXT_MUT = Color.parseColor("#9CA3AF")
     }
 
-    private val countries = listOf(
-        "US" to "United States (US)",
-        "" to "Auto (Fastest)",
-        "DE" to "Germany (DE)",
-        "NL" to "Netherlands (NL)",
-        "GB" to "United Kingdom (GB)",
-        "FR" to "France (FR)",
-        "CA" to "Canada (CA)",
-        "JP" to "Japan (JP)",
-        "SG" to "Singapore (SG)",
-        "FI" to "Finland (FI)",
-        "CH" to "Switzerland (CH)",
-        "SE" to "Sweden (SE)",
-        "AT" to "Austria (AT)",
-        "PL" to "Poland (PL)"
-    )
+    private val countries = PulseConfig.KNOWN_COUNTRIES
+    private lateinit var heroCountrySpinner: Spinner
+    private lateinit var psiphonCountrySpinner: Spinner
+    private var syncingCountry = false
 
     private lateinit var cfg: PulseConfig
     private lateinit var orbBtn: Button
@@ -232,9 +220,24 @@ class MainActivity : AppCompatActivity() {
 
         orbSubLabel = TextView(this).apply {
             text = cfg.routeBadge(); setTextColor(TEXT_MUT); textSize = 12f; gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(10))
+            setPadding(0, dp(10), 0, dp(8))
         }
         heroCard.addView(orbSubLabel)
+
+        val initCountryIdx = countries.indexOfFirst { it.first.equals(cfg.psiphonRegion, ignoreCase = true) }.coerceAtLeast(0)
+        heroCountrySpinner = makeSpinner(countries.map { it.second }, initCountryIdx) { pos ->
+            if (syncingCountry) return@makeSpinner
+            syncingCountry = true
+            cfg.psiphonRegion = countries[pos].first
+            if (::psiphonCountrySpinner.isInitialized && psiphonCountrySpinner.selectedItemPosition != pos) {
+                psiphonCountrySpinner.setSelection(pos)
+            }
+            onConfigChanged()
+            syncingCountry = false
+        }
+        heroCard.addView(heroCountrySpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = dp(10)
+        })
 
         // Quick action row: Check Exit IP + Update Psiphon Servers
         val quickRow = LinearLayout(this).apply {
@@ -257,7 +260,7 @@ class MainActivity : AppCompatActivity() {
         heroCard.addView(quickRow)
 
         ipLabel = TextView(this).apply {
-            text = "SOCKS5: 127.0.0.1:${OryvexVpnService.SOCKS_PORT}  |  HTTP: 127.0.0.1:${OryvexVpnService.HTTP_PORT}  |  Exit IP: Not checked"
+            text = "SOCKS5: 127.0.0.1:${cfg.socksPort}  |  HTTP: 127.0.0.1:${cfg.httpPort}  |  Exit IP: Not checked"
             setTextColor(TEXT_MUT); textSize = 11f; gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0)
         }
         heroCard.addView(ipLabel)
@@ -277,12 +280,12 @@ class MainActivity : AppCompatActivity() {
         }
         tabProtocolsBtn = makeTabBtn("Protocols", 0)
         tabPsiphonBtn = makeTabBtn("Psiphon", 1)
-        tabProxyBtn = makeTabBtn("CLI", 2)
+        tabProxyBtn = makeTabBtn("Proxy", 2)
         tabRelayBtn = makeTabBtn("CF Relay", 3)
         tabBar.addView(tabProtocolsBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn); tabBar.addView(tabRelayBtn)
         root.addView(tabBar)
 
-        // Tab 0: Protocols & Tunnel Settings
+        // Tab 0: Protocols & Tunnel Settings (100% Windows Desktop parity)
         tabProtocolsPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
         }
@@ -290,65 +293,165 @@ class MainActivity : AppCompatActivity() {
             text = "Protocols & Tunnel Settings"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, dp(8))
         })
-        val protocols = listOf("masque", "wg", "gool", "wg-over-masque", "mim")
+        val protocols = listOf("masque", "wg", "gool", "mim", "wg-over-masque")
         addFieldRow(tabProtocolsPane, "Protocol", makeSpinner(protocols, protocols.indexOf(cfg.protocol).coerceAtLeast(0)) {
             cfg.protocol = protocols[it]; onConfigChanged()
         })
-        val transports = listOf("h2", "h3")
-        addFieldRow(tabProtocolsPane, "Tunnel Transport", makeSpinner(transports, transports.indexOf(cfg.masqueTransport).coerceAtLeast(0)) {
-            cfg.masqueTransport = transports[it]; onConfigChanged()
+        val transportVals = listOf("h2", "h3")
+        val transportLabels = listOf("HTTP/2 (TCP)", "HTTP/3 (QUIC)")
+        addFieldRow(tabProtocolsPane, "Tunnel Transport", makeSpinner(transportLabels, transportVals.indexOf(cfg.masqueTransport).coerceAtLeast(0)) {
+            cfg.masqueTransport = transportVals[it]; onConfigChanged()
         })
         addFieldRow(tabProtocolsPane, "TLS SNI", makeEdit(cfg.masqueSni) {
             cfg.masqueSni = it; onConfigChanged()
-        })
+        }.apply { hint = "chatgpt.com" })
+
         tabProtocolsPane.addView(CheckBox(this).apply {
             text = "Enable TLS ClientHello Fragment (--fragment)"; isChecked = cfg.fragmentEnabled; setTextColor(TEXT_PRI); textSize = 13f
             setOnCheckedChangeListener { _, checked -> cfg.fragmentEnabled = checked; onConfigChanged() }
         })
         val fragRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val sizeBox = makeEdit(cfg.fragmentSize) { cfg.fragmentSize = it; onConfigChanged() }
-        val delayBox = makeEdit(cfg.fragmentDelay) { cfg.fragmentDelay = it; onConfigChanged() }
+        val sizeBox = makeEdit(cfg.fragmentSize) { cfg.fragmentSize = it; onConfigChanged() }.apply { hint = "10-30" }
+        val delayBox = makeEdit(cfg.fragmentDelay) { cfg.fragmentDelay = it; onConfigChanged() }.apply { hint = "10-20" }
         fragRow.addView(sizeBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         fragRow.addView(delayBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
         addFieldRow(tabProtocolsPane, "Fragment Size (bytes) / Delay (ms)", fragRow)
+
+        val echDetailsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (cfg.echEnabled) View.VISIBLE else View.GONE
+        }
+        addFieldRow(echDetailsBox, "ECH DoH DNS (--ech-dns)", makeEdit(cfg.echDns) {
+            cfg.echDns = it; onConfigChanged()
+        }.apply { hint = PulseConfig.DEFAULT_ECH_DNS })
+        addFieldRow(echDetailsBox, "ECH Domain (--ech-domain)", makeEdit(cfg.echDomain) {
+            cfg.echDomain = it; onConfigChanged()
+        }.apply { hint = PulseConfig.DEFAULT_ECH_DOMAIN })
+
         tabProtocolsPane.addView(CheckBox(this).apply {
             text = "Enable Encrypted Client Hello (--ech auto)"; isChecked = cfg.echEnabled; setTextColor(TEXT_PRI); textSize = 13f
-            setOnCheckedChangeListener { _, checked -> cfg.echEnabled = checked; onConfigChanged() }
+            setOnCheckedChangeListener { _, checked ->
+                cfg.echEnabled = checked
+                echDetailsBox.visibility = if (checked) View.VISIBLE else View.GONE
+                onConfigChanged()
+            }
         })
-        val scans = listOf("balanced", "fast", "thorough", "off")
-        addFieldRow(tabProtocolsPane, "Endpoint Scan Mode", makeSpinner(scans, scans.indexOf(cfg.scanMode).coerceAtLeast(0)) {
+        tabProtocolsPane.addView(echDetailsBox)
+
+        val scans = listOf("turbo", "balanced", "thorough", "verified", "ironclad")
+        addFieldRow(tabProtocolsPane, "Endpoint Scan Mode (--scan)", makeSpinner(scans, scans.indexOf(cfg.scanMode).coerceAtLeast(0)) {
             cfg.scanMode = scans[it]; onConfigChanged()
+        })
+        val noizeList = listOf("auto", "off", "light", "firewall", "balanced", "gfw", "aggressive")
+        addFieldRow(tabProtocolsPane, "Obfuscation (--noize)", makeSpinner(noizeList, noizeList.indexOf(cfg.obfuscation).coerceAtLeast(0)) {
+            cfg.obfuscation = noizeList[it]; onConfigChanged()
+        })
+        val ipList = listOf("v4", "v6", "both")
+        addFieldRow(tabProtocolsPane, "IP Version (--ip)", makeSpinner(ipList, ipList.indexOf(cfg.ipVersion).coerceAtLeast(0)) {
+            cfg.ipVersion = ipList[it]; onConfigChanged()
+        })
+        addFieldRow(tabProtocolsPane, "Custom Peer (--peer, optional)", makeEdit(cfg.peer) {
+            cfg.peer = it; onConfigChanged()
+        }.apply { hint = "ip:port (optional)" })
+        val dnsLocRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val dnsBox = makeEdit(cfg.dns) { cfg.dns = it; onConfigChanged() }.apply { hint = "DNS (optional)" }
+        val exitLocBox = makeEdit(cfg.exitLoc) { cfg.exitLoc = it; onConfigChanged() }.apply { hint = "Exit loc (optional)" }
+        dnsLocRow.addView(dnsBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        dnsLocRow.addView(exitLocBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        addFieldRow(tabProtocolsPane, "Custom DNS / WARP Exit Loc", dnsLocRow)
+
+        tabProtocolsPane.addView(CheckBox(this).apply {
+            text = "Enable Quick Reconnect (--quick-reconnect)"; isChecked = cfg.quickReconnect; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.quickReconnect = checked; onConfigChanged() }
         })
         root.addView(tabProtocolsPane)
 
-        // Tab 1: Psiphon & Country
+        // Tab 1: Psiphon Country Routing & CDN Fronting (All 32 Countries + All 8 CDN Fronting Sets)
         tabPsiphonPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
         tabPsiphonPane.addView(TextView(this).apply {
-            text = "Psiphon & Country Routing"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+            text = "Psiphon Country Routing & CDN Fronting"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, dp(8))
         })
-        val roles = listOf("chain", "reverse", "only", "off")
-        addFieldRow(tabPsiphonPane, "Psiphon Role", makeSpinner(roles, roles.indexOf(cfg.psiphonRole).coerceAtLeast(0)) {
-            cfg.psiphonRole = roles[it]; onConfigChanged()
+        val roleVals = listOf("chain", "reverse", "only", "off")
+        val roleLabels = listOf(
+            "Chain: Protocol -> Psiphon (Country Exit)",
+            "Reverse: Psiphon -> Protocol (H2)",
+            "Psiphon Only (Direct)",
+            "Off (Protocol Only)"
+        )
+        addFieldRow(tabPsiphonPane, "Psiphon Mode Role", makeSpinner(roleLabels, roleVals.indexOf(cfg.psiphonRole).coerceAtLeast(0)) {
+            cfg.psiphonRole = roleVals[it]; onConfigChanged()
         })
-        val pTrans = listOf("direct", "cdn")
-        addFieldRow(tabPsiphonPane, "Psiphon Transport", makeSpinner(pTrans, pTrans.indexOf(cfg.psiphonTransport).coerceAtLeast(0)) {
-            cfg.psiphonTransport = pTrans[it]; onConfigChanged()
-        })
+
         val cIdx = countries.indexOfFirst { it.first.equals(cfg.psiphonRegion, ignoreCase = true) }.coerceAtLeast(0)
-        addFieldRow(tabPsiphonPane, "Exit Country", makeSpinner(countries.map { it.second }, cIdx) {
-            cfg.psiphonRegion = countries[it].first; onConfigChanged()
+        psiphonCountrySpinner = makeSpinner(countries.map { it.second }, cIdx) { pos ->
+            if (syncingCountry) return@makeSpinner
+            syncingCountry = true
+            cfg.psiphonRegion = countries[pos].first
+            if (::heroCountrySpinner.isInitialized && heroCountrySpinner.selectedItemPosition != pos) {
+                heroCountrySpinner.setSelection(pos)
+            }
+            onConfigChanged()
+            syncingCountry = false
+        }
+        addFieldRow(tabPsiphonPane, "Target Country (--psiphon-region · ${countries.size} regions)", psiphonCountrySpinner)
+
+        val pTransVals = listOf("auto", "cdn", "direct")
+        val pTransLabels = listOf("Auto", "CDN Fronting Only", "Direct Only")
+        addFieldRow(tabPsiphonPane, "Psiphon Transport (--psiphon-mode)", makeSpinner(pTransLabels, pTransVals.indexOf(cfg.psiphonTransport).coerceAtLeast(0)) {
+            cfg.psiphonTransport = pTransVals[it]; onConfigChanged()
         })
+
+        // All 8 CDN Fronting Sets (2-column grid matching Desktop ALL_CDN_SETS)
+        val cdnSetsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val allSets = PulseConfig.ALL_CDN_SETS
+        var setIdx = 0
+        while (setIdx < allSets.size) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (col in 0..1) {
+                val itemIdx = setIdx + col
+                if (itemIdx < allSets.size) {
+                    val (key, label) = allSets[itemIdx]
+                    val cb = CheckBox(this).apply {
+                        text = label; isChecked = cfg.psiphonCdnSets.contains(key)
+                        setTextColor(TEXT_PRI); textSize = 12.5f
+                        setOnCheckedChangeListener { _, checked ->
+                            if (checked) {
+                                if (!cfg.psiphonCdnSets.contains(key)) cfg.psiphonCdnSets.add(key)
+                            } else {
+                                cfg.psiphonCdnSets.remove(key)
+                            }
+                            onConfigChanged()
+                        }
+                    }
+                    row.addView(cb, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                } else {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                }
+            }
+            cdnSetsContainer.addView(row)
+            setIdx += 2
+        }
+        addFieldRow(tabPsiphonPane, "CDN Fronting Sets (--psiphon-cdn-sets)", cdnSetsContainer)
+
+        addFieldRow(tabPsiphonPane, "Custom CDN IPs / Domains (--psiphon-cdn-ips)", makeEdit(cfg.psiphonCdnIps) {
+            cfg.psiphonCdnIps = it; onConfigChanged()
+        }.apply { hint = "1.2.3.4,cdn.example.com (optional)" })
+
+        addFieldRow(tabPsiphonPane, "Custom CDN Fronting SNI (--psiphon-cdn-sni)", makeEdit(cfg.psiphonCdnSni) {
+            cfg.psiphonCdnSni = it; onConfigChanged()
+        }.apply { hint = "fronting.example.com (optional)" })
+
         tabPsiphonPane.addView(CheckBox(this).apply {
             text = "Use Bundled Signed Psiphon Server List"; isChecked = cfg.psiphonBundledList; setTextColor(TEXT_PRI); textSize = 13f
             setOnCheckedChangeListener { _, checked -> cfg.psiphonBundledList = checked; onConfigChanged() }
         })
         root.addView(tabPsiphonPane)
 
-        // Tab 2: Proxy & CLI Preview
+        // Tab 2: Proxy & CLI Preview (100% Windows Desktop parity)
         tabProxyPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
@@ -357,11 +460,52 @@ class MainActivity : AppCompatActivity() {
             text = "Proxy & CLI Preview"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, dp(8))
         })
+        val portsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bindPortBox = makeEdit(cfg.bindPort.toString()) { s ->
+            s.toIntOrNull()?.takeIf { it in 1024..65535 }?.let { cfg.bindPort = it; onConfigChanged() }
+        }.apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "8725" }
+        val socksPortBox = makeEdit(cfg.socksPort.toString()) { s ->
+            s.toIntOrNull()?.takeIf { it in 1024..65535 }?.let { cfg.socksPort = it; onConfigChanged() }
+        }.apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "8726" }
+        val httpPortBox = makeEdit(cfg.httpPort.toString()) { s ->
+            s.toIntOrNull()?.takeIf { it in 1024..65535 }?.let { cfg.httpPort = it; onConfigChanged() }
+        }.apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "8727" }
+        portsRow.addView(bindPortBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        portsRow.addView(socksPortBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        portsRow.addView(httpPortBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addFieldRow(tabProxyPane, "Bind / SOCKS5 / HTTP Ports", portsRow)
+
+        tabProxyPane.addView(CheckBox(this).apply {
+            text = "Enable Local HTTP Proxy"; isChecked = cfg.enableHttpProxy; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.enableHttpProxy = checked; onConfigChanged() }
+        })
+
+        val logLevels = listOf("info", "debug", "warn", "error")
+        addFieldRow(tabProxyPane, "Core Log Level (--log-level)", makeSpinner(logLevels, logLevels.indexOf(cfg.logLevel).coerceAtLeast(0)) {
+            cfg.logLevel = logLevels[it]; onConfigChanged()
+        })
+
         cliPreviewText = TextView(this).apply {
             text = cfg.cliPreview(); setTextColor(Color.parseColor("#93C5FD")); textSize = 11.5f; typeface = Typeface.MONOSPACE
             background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(10), dp(10), dp(10), dp(10))
         }
         addFieldRow(tabProxyPane, "Effective Aether Core Command", cliPreviewText)
+
+        val resetBtn = Button(this).apply {
+            text = "Reset All Settings to Defaults"; isAllCaps = false; textSize = 12.5f; setTextColor(Color.WHITE)
+            background = pillBg(Color.parseColor("#374151"), BORDER, 10); setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener {
+                cfg = PulseConfig()
+                cfg.save(this@MainActivity)
+                LogBus.post("[oryvexpulse] Settings reset to defaults (Protocol + Psiphon Chain).")
+                Toast.makeText(this@MainActivity, "Settings reset to defaults", Toast.LENGTH_SHORT).show()
+                recreate()
+            }
+        }
+        tabProxyPane.addView(resetBtn)
         root.addView(tabProxyPane)
 
         // Tab 3: Cloudflare Relay (Optional)
@@ -476,9 +620,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun onConfigChanged() {
         cfg.save(this)
-        routePill.text = cfg.routeBadge()
-        orbSubLabel.text = cfg.routeBadge()
-        cliPreviewText.text = cfg.cliPreview()
+        if (::routePill.isInitialized) routePill.text = cfg.routeBadge()
+        if (::orbSubLabel.isInitialized) orbSubLabel.text = cfg.routeBadge()
+        if (::cliPreviewText.isInitialized) cliPreviewText.text = cfg.cliPreview()
+        if (::ipLabel.isInitialized) {
+            ipLabel.text = "SOCKS5: 127.0.0.1:${cfg.socksPort}  |  HTTP: 127.0.0.1:${cfg.httpPort}  |  Exit IP: Not checked"
+        }
     }
 
     private fun selectTab(idx: Int) {
@@ -531,14 +678,14 @@ class MainActivity : AppCompatActivity() {
         ipLabel.text = "Checking exit IP..."
         Thread {
             val res = runCatching {
-                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", OryvexVpnService.SOCKS_PORT))
+                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", cfg.socksPort))
                 val conn = (URL("https://api.ipify.org").openConnection(proxy) as HttpURLConnection).apply {
                     connectTimeout = 10_000; readTimeout = 10_000
                 }
                 conn.inputStream.bufferedReader().use { it.readText().trim() }
             }.getOrElse { "Unavailable (${it.message})" }
             runOnUiThread {
-                ipLabel.text = "SOCKS5: 127.0.0.1:${OryvexVpnService.SOCKS_PORT}  |  Exit IP: $res"
+                ipLabel.text = "SOCKS5: 127.0.0.1:${cfg.socksPort}  |  Exit IP: $res"
             }
         }.start()
     }

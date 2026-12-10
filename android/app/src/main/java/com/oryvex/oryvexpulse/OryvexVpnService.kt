@@ -176,8 +176,8 @@ class OryvexVpnService : VpnService() {
                     } else {
                         val cmd = mutableListOf(
                             fallbackBin.absolutePath,
-                            "-listen", "127.0.0.1:$SOCKS_PORT",
-                            "-http-listen", "127.0.0.1:$HTTP_PORT",
+                            "-listen", "127.0.0.1:${cfg.socksPort}",
+                            "-http-listen", "127.0.0.1:${cfg.httpPort}",
                             "-data-dir", dataDir.absolutePath
                         )
                         if (cfg.psiphonRegion.isNotBlank()) {
@@ -206,7 +206,7 @@ class OryvexVpnService : VpnService() {
                         }
                     }.start()
 
-                    LogBus.post("[vpn] Waiting for Aether + Psiphon tunnel to pass real traffic on 127.0.0.1:$SOCKS_PORT...")
+                    LogBus.post("[vpn] Waiting for Aether + Psiphon tunnel to pass real traffic on 127.0.0.1:${cfg.socksPort}...")
                     val deadline = System.currentTimeMillis() + 110_000L
                     var attempt = 0
                     while (System.currentTimeMillis() < deadline && !stopping) {
@@ -216,7 +216,7 @@ class OryvexVpnService : VpnService() {
                             try { Thread.sleep(250) } catch (_: Throwable) {}
                             break
                         }
-                        if (probePort("127.0.0.1", SOCKS_PORT) && probeTunnelTraffic(SOCKS_PORT, attempt)) {
+                        if (probePort("127.0.0.1", cfg.socksPort) && probeTunnelTraffic(cfg.socksPort, cfg.httpPort, attempt)) {
                             ready = true
                             break
                         }
@@ -243,7 +243,7 @@ class OryvexVpnService : VpnService() {
                     return@Thread
                 }
 
-                LogBus.post("[vpn] Real traffic verified through 127.0.0.1:$SOCKS_PORT! Establishing Android TUN...")
+                LogBus.post("[vpn] Real traffic verified through 127.0.0.1:${cfg.socksPort}! Establishing Android TUN...")
                 val builder = Builder()
                     .setSession("OryvexPulse")
                     .setMtu(8500)
@@ -268,7 +268,7 @@ class OryvexVpnService : VpnService() {
                     tunnel:
                       mtu: 8500
                     socks5:
-                      port: $SOCKS_PORT
+                      port: ${cfg.socksPort}
                       address: 127.0.0.1
                       udp: 'udp'
                     misc:
@@ -309,16 +309,16 @@ class OryvexVpnService : VpnService() {
             true
         }.getOrDefault(false)
 
-    private fun probeTunnelTraffic(socksPort: Int, attempt: Int): Boolean {
+    private fun probeTunnelTraffic(socksPort: Int, httpPort: Int, attempt: Int): Boolean {
         val urls = arrayOf(
             "http://cp.cloudflare.com/generate_204",
             "http://connectivitycheck.gstatic.com/generate_204",
             "http://1.1.1.1/cdn-cgi/trace"
         )
         // Prefer local HTTP proxy (remote DNS inside tunnel) so local ISP DNS poisoning cannot break the probe
-        if (probePort("127.0.0.1", HTTP_PORT)) {
+        if (probePort("127.0.0.1", httpPort)) {
             val httpOk = runCatching {
-                val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", HTTP_PORT))
+                val proxy = java.net.Proxy(java.net.Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", httpPort))
                 val conn = (java.net.URL(urls[attempt % urls.size]).openConnection(proxy) as java.net.HttpURLConnection).apply {
                     connectTimeout = 5000
                     readTimeout = 5000

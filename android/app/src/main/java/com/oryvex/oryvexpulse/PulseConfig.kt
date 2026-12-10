@@ -9,26 +9,44 @@ import java.net.URL
 import java.util.zip.Inflater
 
 data class PulseConfig(
-    var protocol: String = "masque",           // masque | wg | gool | wg-over-masque | mim
-    var masqueTransport: String = "h2",        // h2 | h3
+    // Core Protocol & Tunnel Settings (100% parity with Windows/Linux Desktop)
+    var protocol: String = "masque",           // masque | wg | gool | mim | wg-over-masque
+    var masqueTransport: String = "h2",        // h3 | h2
     var masqueSni: String = "chatgpt.com",
     var fragmentEnabled: Boolean = true,
     var fragmentSize: String = "10-30",
     var fragmentDelay: String = "10-20",
     var echEnabled: Boolean = false,
-    var scanMode: String = "balanced",         // balanced | fast | thorough | off
+    var echDns: String = DEFAULT_ECH_DNS,
+    var echDomain: String = DEFAULT_ECH_DOMAIN,
+    var scanMode: String = "balanced",         // turbo | balanced | thorough | verified | ironclad
+    var obfuscation: String = "auto",          // auto | off | light | firewall | balanced | gfw | aggressive
     var ipVersion: String = "v4",              // v4 | v6 | both
-    var psiphonRole: String = "chain",         // chain | reverse | only | off
-    var psiphonTransport: String = "direct",   // direct | cdn
-    var psiphonRegion: String = "US",          // "" for Auto or 2-letter ISO
-    var psiphonBundledList: Boolean = true,
+    var dns: String = "",                      // optional custom DNS (--dns)
+    var peer: String = "",                     // optional custom peer ip:port (--peer)
+    var exitLoc: String = "",                  // optional WARP exit loc (--exit-loc)
     var quickReconnect: Boolean = true,
+
+    // Psiphon Country Routing & CDN Fronting
+    var psiphonRole: String = "chain",         // chain | reverse | only | off
+    var psiphonRegion: String = "",            // "" = Auto (Best Available) or 2-letter ISO
+    var psiphonTransport: String = "auto",     // auto | cdn | direct
+    var psiphonCdnSets: MutableList<String> = mutableListOf("cloudflare", "fastly", "cloudfront"),
+    var psiphonCdnIps: String = "",            // optional --psiphon-cdn-ips
+    var psiphonCdnSni: String = "",            // optional --psiphon-cdn-sni
+    var psiphonBundledList: Boolean = true,
+
+    // Optional Cloudflare Worker Relay
     var cfRelayEnabled: Boolean = false,
     var cfRelayUrl: String = "",
     var cfWorkerName: String = "oryvexpulse-relay",
+
+    // Local Listeners & Logging
     var bindPort: Int = 8725,
     var socksPort: Int = 8726,
-    var httpPort: Int = 8727
+    var enableHttpProxy: Boolean = true,
+    var httpPort: Int = 8727,
+    var logLevel: String = "info"              // info | debug | warn | error
 ) {
     fun overMasque(): Boolean = protocol == "masque" || protocol == "wg-over-masque" || protocol == "mim"
 
@@ -36,7 +54,7 @@ data class PulseConfig(
         val protoLabel = when (protocol) {
             "masque" -> "MASQUE (${masqueTransport.uppercase()})"
             "wg" -> "WireGuard"
-            "gool" -> "Gool"
+            "gool" -> "WARP-in-WARP"
             "wg-over-masque" -> "WG/MASQUE (${masqueTransport.uppercase()})"
             "mim" -> "MIM (${masqueTransport.uppercase()})"
             else -> protocol.uppercase()
@@ -50,10 +68,7 @@ data class PulseConfig(
         }
     }
 
-    fun activeSocksPort(): Int = when (psiphonRole) {
-        "chain" -> socksPort
-        else -> socksPort
-    }
+    fun activeSocksPort(): Int = socksPort
 
     fun buildAetherArgs(entriesPath: String?, forceNoEch: Boolean = false): List<String> {
         val args = mutableListOf<String>()
@@ -72,8 +87,26 @@ data class PulseConfig(
             args.add("--scan")
             args.add(scanMode)
 
+            if (obfuscation != "auto" && !masqueOverH2) {
+                args.add("--noize")
+                args.add(obfuscation)
+            }
+
             args.add("--ip")
             args.add(ipVersion)
+
+            if (dns.trim().isNotEmpty()) {
+                args.add("--dns")
+                args.add(dns.trim())
+            }
+            if (exitLoc.trim().isNotEmpty()) {
+                args.add("--exit-loc")
+                args.add(exitLoc.trim())
+            }
+            if (peer.trim().isNotEmpty()) {
+                args.add("--peer")
+                args.add(peer.trim())
+            }
 
             if (overMasque()) {
                 val sni = masqueSni.trim().ifEmpty { "chatgpt.com" }
@@ -95,15 +128,17 @@ data class PulseConfig(
                 if (echEnabled && !forceNoEch) {
                     args.add("--ech")
                     args.add("auto")
-                    val echDns = if (cfRelayEnabled && cfRelayUrl.trim().isNotEmpty()) {
-                        "${cfRelayUrl.trim().trimEnd('/')}/dns-query"
-                    } else {
-                        DEFAULT_ECH_DNS
+                    val resolvedEchDns = when {
+                        cfRelayEnabled && cfRelayUrl.trim().isNotEmpty() ->
+                            "${cfRelayUrl.trim().trimEnd('/')}/dns-query"
+                        echDns.trim().isNotEmpty() -> echDns.trim()
+                        else -> DEFAULT_ECH_DNS
                     }
+                    val resolvedEchDomain = echDomain.trim().ifEmpty { DEFAULT_ECH_DOMAIN }
                     args.add("--ech-dns")
-                    args.add(echDns)
+                    args.add(resolvedEchDns)
                     args.add("--ech-domain")
-                    args.add(DEFAULT_ECH_DOMAIN)
+                    args.add(resolvedEchDomain)
                 }
             }
             args.add(if (quickReconnect) "--quick-reconnect" else "--no-quick-reconnect")
@@ -114,30 +149,55 @@ data class PulseConfig(
                 args.add("--psiphon")
                 args.add("--psiphon-bind")
                 args.add("127.0.0.1:$socksPort")
-                args.add("--psiphon-http")
-                args.add("127.0.0.1:$httpPort")
+                if (enableHttpProxy) {
+                    args.add("--psiphon-http")
+                    args.add("127.0.0.1:$httpPort")
+                }
             }
             "reverse" -> {
                 args.add("--psiphon-reverse")
                 args.add("--psiphon-bind")
                 args.add("127.0.0.1:0")
-                args.add("--http-proxy")
-                args.add("127.0.0.1:$httpPort")
+                if (enableHttpProxy) {
+                    args.add("--http-proxy")
+                    args.add("127.0.0.1:$httpPort")
+                }
             }
             "only" -> {
                 args.add("--psiphon-only")
-                args.add("--psiphon-http")
-                args.add("127.0.0.1:$httpPort")
+                if (enableHttpProxy) {
+                    args.add("--psiphon-http")
+                    args.add("127.0.0.1:$httpPort")
+                }
             }
             else -> {
-                args.add("--http-proxy")
-                args.add("127.0.0.1:$httpPort")
+                if (enableHttpProxy) {
+                    args.add("--http-proxy")
+                    args.add("127.0.0.1:$httpPort")
+                }
             }
         }
 
         if (psiphonRole != "off") {
             args.add("--psiphon-mode")
             args.add(psiphonTransport)
+
+            if (psiphonTransport != "direct") {
+                if (psiphonCdnIps.trim().isNotEmpty()) {
+                    args.add("--psiphon-cdn-ips")
+                    args.add(psiphonCdnIps.trim())
+                }
+                val cleanSets = psiphonCdnSets.map { it.trim() }.filter { it.isNotEmpty() }
+                if (cleanSets.isNotEmpty()) {
+                    args.add("--psiphon-cdn-sets")
+                    args.add(cleanSets.joinToString(","))
+                }
+            }
+            if (psiphonCdnSni.trim().isNotEmpty()) {
+                args.add("--psiphon-cdn-sni")
+                args.add(psiphonCdnSni.trim())
+            }
+
             val reg = psiphonRegion.trim().uppercase()
             if (reg.length == 2 && reg.all { it in 'A'..'Z' }) {
                 args.add("--psiphon-region")
@@ -150,7 +210,7 @@ data class PulseConfig(
         }
 
         args.add("--log-level")
-        args.add("info")
+        args.add(logLevel.ifBlank { "info" })
         return args
     }
 
@@ -166,27 +226,95 @@ data class PulseConfig(
             .putString("fragmentSize", fragmentSize)
             .putString("fragmentDelay", fragmentDelay)
             .putBoolean("echEnabled", echEnabled)
+            .putString("echDns", echDns)
+            .putString("echDomain", echDomain)
             .putString("scanMode", scanMode)
+            .putString("obfuscation", obfuscation)
             .putString("ipVersion", ipVersion)
-            .putString("psiphonRole", psiphonRole)
-            .putString("psiphonTransport", psiphonTransport)
-            .putString("psiphonRegion", psiphonRegion)
-            .putBoolean("psiphonBundledList", psiphonBundledList)
+            .putString("dns", dns)
+            .putString("peer", peer)
+            .putString("exitLoc", exitLoc)
             .putBoolean("quickReconnect", quickReconnect)
+            .putString("psiphonRole", psiphonRole)
+            .putString("psiphonRegion", psiphonRegion)
+            .putString("psiphonTransport", psiphonTransport)
+            .putString("psiphonCdnSets", psiphonCdnSets.joinToString(","))
+            .putString("psiphonCdnIps", psiphonCdnIps)
+            .putString("psiphonCdnSni", psiphonCdnSni)
+            .putBoolean("psiphonBundledList", psiphonBundledList)
             .putBoolean("cfRelayEnabled", cfRelayEnabled)
             .putString("cfRelayUrl", cfRelayUrl)
             .putString("cfWorkerName", cfWorkerName)
+            .putInt("bindPort", bindPort)
+            .putInt("socksPort", socksPort)
+            .putBoolean("enableHttpProxy", enableHttpProxy)
+            .putInt("httpPort", httpPort)
+            .putString("logLevel", logLevel)
             .apply()
     }
 
     companion object {
         private const val PREFS = "oryvexpulse_cfg"
         private const val PSIPHON_URL = "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed"
-        private const val DEFAULT_ECH_DNS = "https://dns.google/dns-query"
-        private const val DEFAULT_ECH_DOMAIN = "cloudflare-ech.com"
+        const val DEFAULT_ECH_DNS = "https://dns.google/dns-query"
+        const val DEFAULT_ECH_DOMAIN = "cloudflare-ech.com"
+
+        val ALL_CDN_SETS: List<Pair<String, String>> = listOf(
+            "cloudflare" to "Cloudflare",
+            "fastly" to "Fastly",
+            "cloudfront" to "CloudFront",
+            "psiphon-akamai" to "Akamai",
+            "psiphon-bunny" to "Bunny",
+            "vercel" to "Vercel",
+            "github" to "GitHub",
+            "curated-fronting" to "Curated Fronting"
+        )
+
+        val KNOWN_COUNTRIES: List<Pair<String, String>> = listOf(
+            "" to "Auto (Best Available)",
+            "DE" to "Germany (DE)",
+            "NL" to "Netherlands (NL)",
+            "US" to "United States (US)",
+            "GB" to "United Kingdom (GB)",
+            "FR" to "France (FR)",
+            "CA" to "Canada (CA)",
+            "CH" to "Switzerland (CH)",
+            "SE" to "Sweden (SE)",
+            "FI" to "Finland (FI)",
+            "NO" to "Norway (NO)",
+            "DK" to "Denmark (DK)",
+            "AT" to "Austria (AT)",
+            "BE" to "Belgium (BE)",
+            "ES" to "Spain (ES)",
+            "IT" to "Italy (IT)",
+            "PL" to "Poland (PL)",
+            "CZ" to "Czechia (CZ)",
+            "RO" to "Romania (RO)",
+            "BG" to "Bulgaria (BG)",
+            "HU" to "Hungary (HU)",
+            "IE" to "Ireland (IE)",
+            "PT" to "Portugal (PT)",
+            "EE" to "Estonia (EE)",
+            "LV" to "Latvia (LV)",
+            "SK" to "Slovakia (SK)",
+            "RS" to "Serbia (RS)",
+            "JP" to "Japan (JP)",
+            "SG" to "Singapore (SG)",
+            "AU" to "Australia (AU)",
+            "IN" to "India (IN)",
+            "BR" to "Brazil (BR)"
+        )
 
         fun load(ctx: Context): PulseConfig {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val savedScan = p.getString("scanMode", "balanced") ?: "balanced"
+            val validScan = if (savedScan in listOf("turbo", "balanced", "thorough", "verified", "ironclad")) savedScan else "balanced"
+            val savedSets = p.getString("psiphonCdnSets", null)
+            val cdnSets = if (savedSets == null) {
+                mutableListOf("cloudflare", "fastly", "cloudfront")
+            } else {
+                savedSets.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            }
             return PulseConfig(
                 protocol = p.getString("protocol", "masque") ?: "masque",
                 masqueTransport = p.getString("masqueTransport", "h2") ?: "h2",
@@ -195,16 +323,30 @@ data class PulseConfig(
                 fragmentSize = p.getString("fragmentSize", "10-30") ?: "10-30",
                 fragmentDelay = p.getString("fragmentDelay", "10-20") ?: "10-20",
                 echEnabled = p.getBoolean("echEnabled", false),
-                scanMode = p.getString("scanMode", "balanced") ?: "balanced",
+                echDns = p.getString("echDns", DEFAULT_ECH_DNS) ?: DEFAULT_ECH_DNS,
+                echDomain = p.getString("echDomain", DEFAULT_ECH_DOMAIN) ?: DEFAULT_ECH_DOMAIN,
+                scanMode = validScan,
+                obfuscation = p.getString("obfuscation", "auto") ?: "auto",
                 ipVersion = p.getString("ipVersion", "v4") ?: "v4",
-                psiphonRole = p.getString("psiphonRole", "chain") ?: "chain",
-                psiphonTransport = p.getString("psiphonTransport", "direct") ?: "direct",
-                psiphonRegion = p.getString("psiphonRegion", "US") ?: "US",
-                psiphonBundledList = p.getBoolean("psiphonBundledList", true),
+                dns = p.getString("dns", "") ?: "",
+                peer = p.getString("peer", "") ?: "",
+                exitLoc = p.getString("exitLoc", "") ?: "",
                 quickReconnect = p.getBoolean("quickReconnect", true),
+                psiphonRole = p.getString("psiphonRole", "chain") ?: "chain",
+                psiphonRegion = p.getString("psiphonRegion", "") ?: "",
+                psiphonTransport = p.getString("psiphonTransport", "auto") ?: "auto",
+                psiphonCdnSets = cdnSets,
+                psiphonCdnIps = p.getString("psiphonCdnIps", "") ?: "",
+                psiphonCdnSni = p.getString("psiphonCdnSni", "") ?: "",
+                psiphonBundledList = p.getBoolean("psiphonBundledList", true),
                 cfRelayEnabled = p.getBoolean("cfRelayEnabled", false),
                 cfRelayUrl = p.getString("cfRelayUrl", "") ?: "",
-                cfWorkerName = p.getString("cfWorkerName", "oryvexpulse-relay") ?: "oryvexpulse-relay"
+                cfWorkerName = p.getString("cfWorkerName", "oryvexpulse-relay") ?: "oryvexpulse-relay",
+                bindPort = p.getInt("bindPort", 8725).coerceIn(1024, 65535),
+                socksPort = p.getInt("socksPort", 8726).coerceIn(1024, 65535),
+                enableHttpProxy = p.getBoolean("enableHttpProxy", true),
+                httpPort = p.getInt("httpPort", 8727).coerceIn(1024, 65535),
+                logLevel = p.getString("logLevel", "info") ?: "info"
             )
         }
 
