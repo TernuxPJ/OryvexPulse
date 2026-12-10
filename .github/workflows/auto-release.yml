@@ -257,39 +257,18 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi
-
       - name: Install Android NDK (r28c)
         id: ndk
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r28c
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --version 4.1.2 --locked
-
-      - name: Build Native Android Bionic Aether Core (arm64-v8a & armeabi-v7a)
-        env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: |
-          set -euo pipefail
-          WORK="$(mktemp -d)"
-          git clone --depth 1 https://github.com/patterniha/Aether.git "$WORK/Aether"
-          cd "$WORK/Aether"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -p 24 build --release
-          mkdir -p "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a"
-          cp target/aarch64-linux-android/release/aether "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so"
-          cp target/armv7-linux-androideabi/release/aether "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/liboryvex_aether.so"
-          chmod 755 "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so" "$GITHUB_WORKSPACE/android/app/src/main/jniLibs/armeabi-v7a/liboryvex_aether.so"
-          rm -rf "$WORK"
-
-      - name: Bundle Psiphon Core, Lyrebird & Signed Server List for Android
+      - name: Bundle Aether Core, Psiphon Core, Lyrebird & Signed Server List for Android
         run: |
           set -euo pipefail
           mkdir -p /tmp/aether-android android/app/src/main/jniLibs/arm64-v8a android/app/src/main/assets
           bash scripts/fetch-core-bundle.sh linux-arm64 /tmp/aether-android
+          cp /tmp/aether-android/core/oryvex-core android/app/src/main/jniLibs/arm64-v8a/liboryvex_aether.so
           [ -f /tmp/aether-android/core/psiphon-tunnel-core ] && cp /tmp/aether-android/core/psiphon-tunnel-core android/app/src/main/jniLibs/arm64-v8a/libpsiphon_tunnel_core.so
           [ -f /tmp/aether-android/core/lyrebird ] && cp /tmp/aether-android/core/lyrebird android/app/src/main/jniLibs/arm64-v8a/liblyrebird.so
           cp /tmp/aether-android/psiphon_servers.dat android/app/src/main/assets/psiphon_servers.dat
