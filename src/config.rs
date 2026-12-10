@@ -186,13 +186,41 @@ impl PulseConfig {
         }
     }
 
-    pub fn config_path() -> PathBuf {
+    pub fn writable_data_dir() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                return dir.join("oryvexpulse-config.json");
+            if let Some(exe_dir) = exe.parent() {
+                let probe = exe_dir.join(".oryvexpulse_write_test");
+                if std::fs::write(&probe, b"ok").is_ok() {
+                    let _ = std::fs::remove_file(&probe);
+                    return exe_dir.to_path_buf();
+                }
             }
         }
-        PathBuf::from("oryvexpulse-config.json")
+
+        #[cfg(target_os = "windows")]
+        let base = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+
+        #[cfg(target_os = "macos")]
+        let base = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+            .unwrap_or_else(std::env::temp_dir);
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+            .unwrap_or_else(std::env::temp_dir);
+
+        let dir = base.join("OryvexPulse");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn config_path() -> PathBuf {
+        Self::writable_data_dir().join("oryvexpulse-config.json")
     }
 
     pub fn load() -> Self {

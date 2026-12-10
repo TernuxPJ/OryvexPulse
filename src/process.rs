@@ -47,13 +47,17 @@ impl CorePaths {
             exe_dir.join(&psiphon_name)
         };
 
-        let psiphon_dat = if exe_dir.join("bin").join("psiphon_servers.dat").exists() {
+        let data_dir = PulseConfig::writable_data_dir();
+        let user_dat = data_dir.join("psiphon_servers.dat");
+        let psiphon_dat = if user_dat.exists() {
+            user_dat
+        } else if exe_dir.join("bin").join("psiphon_servers.dat").exists() {
             exe_dir.join("bin").join("psiphon_servers.dat")
         } else {
             exe_dir.join("psiphon_servers.dat")
         };
 
-        let work_dir = exe_dir.join("pulse-data");
+        let work_dir = data_dir.join("pulse-data");
 
         Self {
             core_bin,
@@ -79,9 +83,19 @@ impl PulseProcess {
             ));
         }
 
-        let _ = std::fs::create_dir_all(&paths.work_dir);
+        std::fs::create_dir_all(&paths.work_dir).map_err(|e| {
+            format!(
+                "Failed to create writable data directory {}: {e}",
+                paths.work_dir.display()
+            )
+        })?;
         let psiphon_dir = paths.work_dir.join("psiphon-store");
-        let _ = std::fs::create_dir_all(&psiphon_dir);
+        std::fs::create_dir_all(&psiphon_dir).map_err(|e| {
+            format!(
+                "Failed to create Psiphon store directory {}: {e}",
+                psiphon_dir.display()
+            )
+        })?;
 
         // Clean any orphaned psiphon/lyrebird helper processes & stale boltdb lock before starting
         cleanup_helper_processes(None, &psiphon_dir);

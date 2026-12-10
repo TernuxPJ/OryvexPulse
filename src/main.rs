@@ -311,8 +311,7 @@ impl OryvexPulseApp {
         if self.update_rx.is_some() {
             return;
         }
-        let paths = CorePaths::discover();
-        let dest = paths.psiphon_dat;
+        let dest = PulseConfig::writable_data_dir().join("psiphon_servers.dat");
         let socks = if self.conn_state == ConnState::Connected {
             Some(self.cfg.active_socks_port())
         } else {
