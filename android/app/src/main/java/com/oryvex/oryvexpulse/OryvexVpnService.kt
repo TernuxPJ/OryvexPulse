@@ -136,6 +136,14 @@ class OryvexVpnService : VpnService() {
                     env["PATH"] = "${binDir.absolutePath}:${nativeDir.absolutePath}:$oldPath"
                     env["HOME"] = dataDir.absolutePath
                     env["XDG_DATA_HOME"] = dataDir.absolutePath
+                    val psiphonLib = File(nativeDir, "libpsiphon_tunnel_core.so")
+                    val lyrebirdLib = File(nativeDir, "liblyrebird.so")
+                    if (psiphonLib.exists()) {
+                        env["AETHER_PSIPHON_BIN"] = psiphonLib.absolutePath
+                    }
+                    if (lyrebirdLib.exists()) {
+                        env["AETHER_LYREBIRD_BIN"] = lyrebirdLib.absolutePath
+                    }
                     env["TMPDIR"] = cacheDir.absolutePath
                     env["NO_COLOR"] = "1"
                     env["RUST_LOG_STYLE"] = "never"
