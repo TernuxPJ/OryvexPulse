@@ -42,26 +42,44 @@ pub fn check_exit_ip(socks_port: u16) -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 pub fn set_system_proxy(enable: bool, http_port: u16) -> Result<String, String> {
-    use std::process::Command;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let refresh = r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinInetRefresh {
+    [DllImport("wininet.dll", SetLastError = true)]
+    public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int lpdwBufferLength);
+}
+"@ -ErrorAction SilentlyContinue
+[WinInetRefresh]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
+[WinInetRefresh]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+"#;
+
     let script = if enable {
         format!(
-            r#"
-$path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-Set-ItemProperty -Path $path -Name ProxyEnable -Value 1
-Set-ItemProperty -Path $path -Name ProxyServer -Value '127.0.0.1:{http_port}'
-Set-ItemProperty -Path $path -Name ProxyOverride -Value 'localhost;127.*;10.*;192.168.*;<local>'
-"#
+            "$path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'\n\
+             Set-ItemProperty -Path $path -Name ProxyEnable -Value 1\n\
+             Set-ItemProperty -Path $path -Name ProxyServer -Value '127.0.0.1:{http_port}'\n\
+             Set-ItemProperty -Path $path -Name ProxyOverride -Value 'localhost;127.*;10.*;192.168.*;<local>'\n\
+             {refresh}"
         )
     } else {
-        r#"
-$path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
-Set-ItemProperty -Path $path -Name ProxyEnable -Value 0
-"#
-        .to_string()
+        format!(
+            "$path = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'\n\
+             Set-ItemProperty -Path $path -Name ProxyEnable -Value 0\n\
+             {refresh}"
+        )
     };
 
     let status = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .map_err(|e| format!("Failed to update Windows system proxy: {e}"))?;
 

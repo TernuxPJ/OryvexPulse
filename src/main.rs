@@ -267,12 +267,7 @@ impl OryvexPulseApp {
                 self.core_rx = Some(rx);
                 self.conn_state = ConnState::Connecting;
                 self.status_line = format!("Connecting: {}", self.cfg.active_route_summary());
-                if self.cfg.enable_system_proxy && self.cfg.enable_http_proxy {
-                    match set_system_proxy(true, self.cfg.http_port) {
-                        Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
-                        Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
-                    }
-                }
+
             }
             Err(e) => {
                 self.conn_state = ConnState::Disconnected;
@@ -636,7 +631,7 @@ impl eframe::App for OryvexPulseApp {
                                 ui.separator();
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "HTTP: 127.0.0.1:{}",
+                                        "HTTP (Browser/System Proxy): 127.0.0.1:{}",
                                         self.cfg.http_port
                                     ))
                                     .monospace()

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
@@ -65,6 +66,7 @@ impl CorePaths {
 
 pub struct PulseProcess {
     child: Child,
+    psiphon_dir: PathBuf,
 }
 
 impl PulseProcess {
@@ -80,6 +82,9 @@ impl PulseProcess {
         let _ = std::fs::create_dir_all(&paths.work_dir);
         let psiphon_dir = paths.work_dir.join("psiphon-store");
         let _ = std::fs::create_dir_all(&psiphon_dir);
+
+        // Clean any orphaned psiphon/lyrebird helper processes & stale boltdb lock before starting
+        cleanup_helper_processes(None, &psiphon_dir);
 
         let mut entries_path: Option<PathBuf> = None;
         if cfg.psiphon_mode_role != "off" && cfg.psiphon_bundled_list && paths.psiphon_dat.exists() {
@@ -131,27 +136,36 @@ impl PulseProcess {
             .spawn()
             .map_err(|e| format!("Failed to spawn OryvexPulse core: {e}"))?;
 
+        let wait_for_psiphon = cfg.psiphon_mode_role != "off";
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(stdout, tx.clone());
+            spawn_log_reader(stdout, tx.clone(), wait_for_psiphon);
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_log_reader(stderr, tx);
+            spawn_log_reader(stderr, tx, wait_for_psiphon);
         }
 
-        Ok(Self { child })
+        Ok(Self { child, psiphon_dir })
     }
 
     pub fn try_wait(&mut self) -> Option<String> {
         match self.child.try_wait() {
-            Ok(Some(status)) => Some(format!("Core exited with status: {status}")),
+            Ok(Some(status)) => {
+                cleanup_helper_processes(None, &self.psiphon_dir);
+                Some(format!("Core exited with status: {status}"))
+            }
             Ok(None) => None,
             Err(e) => Some(format!("Core wait error: {e}")),
         }
     }
 
     pub fn stop(&mut self) {
+        let pid = self.child.id();
+        cleanup_helper_processes(Some(pid), &self.psiphon_dir);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // Give OS a brief moment to release boltdb file handles on Windows
+        thread::sleep(Duration::from_millis(120));
+        let _ = std::fs::remove_file(self.psiphon_dir.join("psiphon.boltdb.lock"));
     }
 }
 
@@ -161,7 +175,58 @@ impl Drop for PulseProcess {
     }
 }
 
-fn spawn_log_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<CoreEvent>) {
+fn cleanup_helper_processes(core_pid: Option<u32>, psiphon_dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        if let Some(pid) = core_pid {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "psiphon-tunnel-core.exe", "/IM", "lyrebird.exe"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = core_pid;
+        let _ = Command::new("pkill")
+            .args(["-f", "psiphon-tunnel-core"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("pkill")
+            .args(["-f", "lyrebird"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    let _ = std::fs::remove_file(psiphon_dir.join("psiphon.boltdb.lock"));
+}
+
+fn sanitize_log_line(line: &str) -> String {
+    line.replace("Aether v", "OryvexPulse Core v")
+        .replace("aether::", "pulse::")
+        .replace(" aether]", " pulse]")
+        .replace("aether-masque.toml", "pulse-masque.toml")
+}
+
+fn spawn_log_reader<R: std::io::Read + Send + 'static>(
+    reader: R,
+    tx: Sender<CoreEvent>,
+    wait_for_psiphon: bool,
+) {
     thread::spawn(move || {
         let buf = BufReader::new(reader);
         for line in buf.lines().map_while(Result::ok) {
@@ -173,23 +238,32 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(reader: R, tx: Sender<Cor
                 let _ = tx.send(CoreEvent::Regions(regions));
             }
             let lower = trimmed.to_lowercase();
-            if lower.contains("socks5") && (lower.contains("listening") || lower.contains("ready"))
-                || lower.contains("psiphon") && lower.contains("connected")
-                || lower.contains("tunnel established")
-            {
+            let is_ready = if wait_for_psiphon {
+                lower.contains("psiphon is ready")
+                    || (lower.contains("psiphon") && lower.contains("connected"))
+            } else {
+                (lower.contains("socks5") && (lower.contains("listening") || lower.contains("ready")))
+                    || lower.contains("tunnel established")
+            };
+            if is_ready {
                 let _ = tx.send(CoreEvent::Ready);
             }
-            let _ = tx.send(CoreEvent::Log(trimmed.to_string()));
+            let _ = tx.send(CoreEvent::Log(sanitize_log_line(trimmed)));
         }
     });
 }
 
 fn parse_available_regions(line: &str) -> Option<Vec<String>> {
-    if !line.contains("AvailableEgressRegions") {
+    let payload = if let Some(idx) = line.find("psiphon can leave from:") {
+        &line[idx + "psiphon can leave from:".len()..]
+    } else if line.contains("AvailableEgressRegions") {
+        line
+    } else {
         return None;
-    }
+    };
+
     let mut regions = Vec::new();
-    for token in line.split(|c: char| !c.is_ascii_alphanumeric()) {
+    for token in payload.split(|c: char| !c.is_ascii_alphanumeric()) {
         if token.len() == 2 && token.chars().all(|c| c.is_ascii_uppercase()) {
             if !regions.contains(&token.to_string()) {
                 regions.push(token.to_string());
