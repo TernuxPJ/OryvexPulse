@@ -16,11 +16,11 @@ if [[ -z "$PLATFORM" ]]; then
 fi
 
 case "$PLATFORM" in
-  windows-64)  ASSET="aether-windows-amd64.zip"; IS_WIN=1 ;;
-  linux-64)    ASSET="aether-linux-amd64.tar.gz"; IS_WIN=0 ;;
-  linux-arm64) ASSET="aether-linux-arm64.tar.gz"; IS_WIN=0 ;;
-  macos-64)    ASSET="aether-darwin-amd64.tar.gz"; IS_WIN=0 ;;
-  macos-arm64) ASSET="aether-darwin-arm64.tar.gz"; IS_WIN=0 ;;
+  windows-64|windows-arm64) ASSET="aether-windows-x86_64.zip"; IS_WIN=1 ;;
+  linux-64)    ASSET="aether-linux-x86_64-musl.tar.gz"; IS_WIN=0 ;;
+  linux-arm64) ASSET="aether-linux-aarch64-musl.tar.gz"; IS_WIN=0 ;;
+  macos-64)    ASSET="aether-macos-x86_64.tar.gz"; IS_WIN=0 ;;
+  macos-arm64) ASSET="aether-macos-arm64.tar.gz"; IS_WIN=0 ;;
   *) echo "Unsupported platform: $PLATFORM" >&2; exit 1 ;;
 esac
 

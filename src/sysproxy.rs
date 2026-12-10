@@ -10,7 +10,7 @@ pub struct MyIpInfo {
     pub org: Option<String>,
 }
 
-/// Checks current exit IP and country through the local SOCKS5 proxy using myip.oryvex.top/api.
+/// Checks current exit IP and country through the local SOCKS5 proxy using ipwho.is.
 pub fn check_exit_ip(socks_port: u16) -> Result<String, String> {
     let proxy = ureq::Proxy::new(format!("socks5://127.0.0.1:{socks_port}"))
         .map_err(|e| format!("SOCKS5 proxy error: {e}"))?;
@@ -21,7 +21,7 @@ pub fn check_exit_ip(socks_port: u16) -> Result<String, String> {
         .build();
 
     let resp = agent
-        .get("https://myip.oryvex.top/api")
+        .get("https://ipwho.is/")
         .set("Accept", "application/json")
         .call()
         .map_err(|e| format!("IP probe failed: {e}"))?;

@@ -34,58 +34,90 @@ concurrency:
 
 jobs:
   prepare-tag:
-    name: Auto-Increment & Push Tag
+    name: Sync Version, Auto-Tag & Push
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Compute & Push SemVer Tag
+      - name: Compute SemVer, Sync Cargo.toml & Push Tag
         id: tag
+        env:
+          CUSTOM_TAG: ${{ inputs.custom_tag }}
+          BUMP_TYPE: ${{ inputs.bump || 'patch' }}
         run: |
           set -euo pipefail
-          CUSTOM="${{ inputs.custom_tag }}"
-          BUMP="${{ inputs.bump || 'patch' }}"
+          NEXT_VER=$(python3 - << 'PY'
+          import os, re, subprocess
 
-          if [ -n "$CUSTOM" ]; then
-            NEXT_TAG="$CUSTOM"
-            [[ "$NEXT_TAG" == v* ]] || NEXT_TAG="v${NEXT_TAG}"
-          else
-            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
-            if [ -z "$LATEST_TAG" ]; then
-              PKG_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')
-              NEXT_TAG="v${PKG_VER:-1.0.0}"
-            else
-              VER="${LATEST_TAG#v}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
-              case "$BUMP" in
-                major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
-                minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
-                *)     PATCH=$((PATCH + 1)) ;;
-              esac
-              NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
-            fi
-          fi
+          custom = os.environ.get("CUSTOM_TAG", "").strip().lstrip("v")
+          bump = os.environ.get("BUMP_TYPE", "patch").strip() or "patch"
+
+          def parse_ver(v):
+              m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", v.strip())
+              return tuple(map(int, m.groups())) if m else None
+
+          cargo = open("Cargo.toml", encoding="utf-8").read()
+          m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', cargo, re.M)
+          cargo_ver = parse_ver(m.group(1)) if m else (1, 0, 0)
+
+          tags_raw = subprocess.check_output(
+              ["git", "tag", "-l", "v[0-9]*.[0-9]*.[0-9]*", "--sort=-v:refname"],
+              text=True,
+          ).splitlines()
+          existing = {t.strip() for t in tags_raw if t.strip()}
+          latest_ver = parse_ver(tags_raw[0].lstrip("v")) if tags_raw else None
+
+          if custom and parse_ver(custom):
+              target = parse_ver(custom)
+          elif latest_ver is None:
+              target = cargo_ver
+          elif cargo_ver > latest_ver:
+              target = cargo_ver
+          else:
+              maj, min_, pat = latest_ver
+              if bump == "major":
+                  target = (maj + 1, 0, 0)
+              elif bump == "minor":
+                  target = (maj, min_ + 1, 0)
+              else:
+                  target = (maj, min_, pat + 1)
+
+          while f"v{target[0]}.{target[1]}.{target[2]}" in existing:
+              target = (target[0], target[1], target[2] + 1)
+
+          ver_str = f"{target[0]}.{target[1]}.{target[2]}"
+          new_cargo = re.sub(
+              r'(^\[package\][\s\S]*?^version\s*=\s*")\d+\.\d+\.\d+(")',
+              rf'\g<1>{ver_str}\2',
+              cargo,
+              count=1,
+              flags=re.M,
+          )
+          open("Cargo.toml", "w", encoding="utf-8").write(new_cargo)
+          print(ver_str)
+          PY
+          )
+          NEXT_TAG="v${NEXT_VER}"
+          echo "Resolved synced version: ${NEXT_VER} (tag: ${NEXT_TAG})"
 
           git config user.name "oryvexofficial"
           git config user.email "oryvex_official@proton.me"
 
-          if git rev-parse "$NEXT_TAG" >/dev/null 2>&1; then
-            VER="${NEXT_TAG#v}"
-            IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
-            while git rev-parse "v${MAJOR}.${MINOR}.${PATCH}" >/dev/null 2>&1; do
-              PATCH=$((PATCH + 1))
-            done
-            NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          if ! git diff --quiet Cargo.toml; then
+            git add Cargo.toml
+            git commit -m "chore(release): sync version to ${NEXT_TAG} [skip ci]"
+            git push origin HEAD:main
           fi
 
           git tag -a "$NEXT_TAG" -m "OryvexPulse ${NEXT_TAG}"
           git push origin "$NEXT_TAG"
-          echo "Created tag: $NEXT_TAG"
           echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${NEXT_VER}" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build & Bundle (${{ matrix.asset_name }})
@@ -98,22 +130,22 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundle_platform: windows-64
             asset_name: OryvexPulse-windows-x64
-            archive_ext: zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bundle_platform: linux-64
             asset_name: OryvexPulse-linux-x64
-            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bundle_platform: linux-arm64
+            asset_name: OryvexPulse-linux-arm64
           - os: macos-latest
             target: x86_64-apple-darwin
             bundle_platform: macos-64
             asset_name: OryvexPulse-macos-x64
-            archive_ext: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
             bundle_platform: macos-arm64
             asset_name: OryvexPulse-macos-arm64
-            archive_ext: tar.gz
 
     runs-on: ${{ matrix.os }}
 
@@ -137,7 +169,20 @@ jobs:
           sudo apt-get install -y \
             libx11-dev libxi-dev libgl1-mesa-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev
+            libxkbcommon-dev pkg-config
+
+      - name: Verify Cargo.toml version matches release tag
+        shell: bash
+        env:
+          REL_VER: ${{ needs.prepare-tag.outputs.version }}
+        run: |
+          python3 - << 'PY'
+          import os, re
+          ver = os.environ["REL_VER"]
+          t = open("Cargo.toml", encoding="utf-8").read()
+          t = re.sub(r'(^\[package\][\s\S]*?^version\s*=\s*")\d+\.\d+\.\d+(")', rf'\g<1>{ver}\2', t, count=1, flags=re.M)
+          open("Cargo.toml", "w", encoding="utf-8").write(t)
+          PY
 
       - name: Build OryvexPulse GUI (Rust)
         run: cargo build --release --target ${{ matrix.target }}
@@ -147,26 +192,45 @@ jobs:
         run: |
           bash scripts/fetch-core-bundle.sh "${{ matrix.bundle_platform }}" "stage/${{ matrix.asset_name }}/bin"
 
-      - name: Package Release Bundle (Unix)
+      - name: Package Portable Archive (Unix)
         if: runner.os != 'Windows'
-        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/oryvexpulse" "stage/${{ matrix.asset_name }}/oryvexpulse"
-          chmod +x "stage/${{ matrix.asset_name }}/oryvexpulse"
-          cp LICENSE README.md "stage/${{ matrix.asset_name }}/"
+          STAGE="stage/${{ matrix.asset_name }}"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/oryvexpulse" "$STAGE/oryvexpulse"
+          chmod +x "$STAGE/oryvexpulse"
+          cp README.md LICENSE "$STAGE/"
           tar -C stage -czf "dist/${{ matrix.asset_name }}.tar.gz" "${{ matrix.asset_name }}"
 
-      - name: Package Release Bundle (Windows)
+      - name: Package Portable ZIP + Inno Setup Installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/oryvexpulse.exe" "stage/${{ matrix.asset_name }}/oryvexpulse.exe"
-          Copy-Item LICENSE, README.md "stage/${{ matrix.asset_name }}/"
-          Compress-Archive -Path "stage/${{ matrix.asset_name }}/*" -DestinationPath "dist/${{ matrix.asset_name }}.zip" -Force
+          $ver = "${{ needs.prepare-tag.outputs.version }}"
+          $stage = "stage/${{ matrix.asset_name }}"
+          New-Item -ItemType Directory -Force -Path $stage, "dist" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/oryvexpulse.exe" "$stage/oryvexpulse.exe"
+          Copy-Item "README.md", "LICENSE" "$stage/"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/${{ matrix.asset_name }}.zip" -Force
+
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            foreach ($c in @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe")) {
+              if (Test-Path $c) { $iscc = $c; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc `
+            "/DVERSION=$ver" `
+            "/DSOURCE_DIR=$(Resolve-Path $stage)" `
+            "/DOUT_DIR=$(Resolve-Path dist)" `
+            "/DOUT_BASE=OryvexPulse-Setup-$ver-x64" `
+            "installer\windows\OryvexPulse.iss"
 
       - uses: actions/upload-artifact@v4
         with:

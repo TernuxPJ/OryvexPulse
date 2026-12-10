@@ -38,7 +38,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1040.0, 860.0])
-            .with_min_inner_size([780.0, 640.0])
+            .with_min_inner_size([560.0, 520.0])
             .with_icon(load_window_icon())
             .with_title(format!("OryvexPulse v{}", env!("CARGO_PKG_VERSION"))),
         renderer: eframe::Renderer::Glow,
@@ -463,39 +463,42 @@ impl eframe::App for OryvexPulseApp {
                     .inner_margin(egui::Margin::symmetric(16.0, 12.0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    egui::Frame::default()
-                        .fill(p.primary)
-                        .rounding(egui::Rounding::same(6.0))
-                        .inner_margin(egui::Margin::symmetric(8.0, 3.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("ORYVEX")
-                                    .color(egui::Color32::WHITE)
-                                    .strong()
-                                    .size(12.0),
-                            );
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        egui::Frame::default()
+                            .fill(p.primary)
+                            .rounding(egui::Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("ORYVEX")
+                                        .color(egui::Color32::WHITE)
+                                        .strong()
+                                        .size(12.0),
+                                );
+                            });
+
+                        ui.heading(
+                            egui::RichText::new(format!("OryvexPulse v{}", env!("CARGO_PKG_VERSION")))
+                                .color(p.text)
+                                .strong(),
+                        );
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
+                                self.cfg.save();
+                            }
                         });
-
-                    ui.heading(
-                        egui::RichText::new(format!("OryvexPulse v{}", env!("CARGO_PKG_VERSION")))
-                            .color(p.text)
-                            .strong(),
-                    );
-
-                    let (st_label, st_color) = match self.conn_state {
-                        ConnState::Connected => ("Connected", p.success),
-                        ConnState::Connecting => ("Connecting...", p.warning),
-                        ConnState::Disconnected => ("Disconnected", p.stopped),
-                    };
-                    pill(ui, st_label, st_color);
-                    pill(ui, &self.cfg.active_route_summary(), p.primary);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
-                            self.cfg.save();
-                        }
-                        ui.hyperlink_to("oryvex.top", "https://oryvex.top");
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let (st_label, st_color) = match self.conn_state {
+                            ConnState::Connected => ("Connected", p.success),
+                            ConnState::Connecting => ("Connecting...", p.warning),
+                            ConnState::Disconnected => ("Disconnected", p.stopped),
+                        };
+                        pill(ui, st_label, st_color);
+                        pill(ui, &self.cfg.active_route_summary(), p.primary);
                     });
                 });
             });

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://oryvex.top"><img src="https://img.shields.io/badge/Website-oryvex.top-2F6BFF?style=for-the-badge" alt="Website" /></a>
+  <a href="https://github.com/TernuxPJ/OryvexPulse/releases"><img src="https://img.shields.io/badge/Releases-Download-2F6BFF?style=for-the-badge" alt="Releases" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS-0A101D?style=for-the-badge" alt="Platforms" />
   <img src="https://img.shields.io/badge/Route-MASQUE%20%2B%20Psiphon%20Chain-16A34A?style=for-the-badge" alt="MASQUE + Psiphon" />
   <img src="https://img.shields.io/badge/License-AGPL--3.0-1F2937?style=for-the-badge" alt="AGPL-3.0" />
@@ -40,7 +40,7 @@
 - **MASQUE + Psiphon Chained Country Routing:** Defaults to `MASQUE -> Psiphon` (`--protocol masque --psiphon --psiphon-region <CC>`), combining MASQUE DPI resilience with Psiphon multi-country exit selection.
 - **100% PattN-Parity Settings:** Full interactive controls for Protocol (`masque`, `wg`, `gool`, `mim`, `wg-over-masque`), HTTP/3 vs HTTP/2 transport, custom MASQUE SNI (`chatgpt.com`), ClientHello `--fragment` size/delay, `--ech auto`, `--scan` modes, `--noize` obfuscation, Psiphon CDN fronting sets (`cloudflare`, `fastly`, `cloudfront`, `akamai`, `bunny`, `vercel`, `github`), custom CDN IPs/SNI, and local SOCKS5/HTTP ports.
 - **Official Signed Psiphon Server List Verification:** Automatically bundles and verifies Psiphon's official `server_list_compressed` (zlib unpack + RSA public key SHA-256 digest + `>= 50` entries check) with 1-click live updates inside the GUI.
-- **1-Click System Proxy & Live Exit IP Probe:** Toggles OS system proxy on Windows, macOS, and Linux, and probes your active tunnel exit IP & country directly through `myip.oryvex.top/api`.
+- **1-Click System Proxy & Live Exit IP Probe:** Toggles OS system proxy on Windows, macOS, and Linux, and probes your active tunnel exit IP & country directly through `ipwho.is`.
 - **Zero-Touch Automated Releases:** GitHub Actions automatically computes the next SemVer tag, builds all 4 desktop targets, fetches & verifies the latest native MASQUE/Psiphon core + `psiphon-tunnel-core` + `lyrebird` + `psiphon_servers.dat`, generates `SHA256SUMS.txt`, and publishes a complete GitHub Release.
 
 ---
@@ -114,7 +114,7 @@ oryvexpulse/
 │   ├── args.rs                # Exact core CLI argument builder + unit tests
 │   ├── psiphon.rs             # Zlib unpacker, RSA key-digest verifier, country parser & updater
 │   ├── process.rs             # Core process supervisor & live log/region parser
-│   └── sysproxy.rs            # Cross-platform System Proxy controller & myip.oryvex.top probe
+│   └── sysproxy.rs            # Cross-platform System Proxy controller & live exit IP probe
 └── Cargo.toml
 ```
 
@@ -138,4 +138,4 @@ cargo build --release
 
 ## License
 
-Licensed under **AGPL-3.0-or-later** (compatible with upstream MASQUE core and `psiphon-tunnel-core`). Built in the **Oryvex** ecosystem ([oryvex.top](https://oryvex.top)).
+Licensed under **AGPL-3.0-or-later** (compatible with upstream MASQUE core and `psiphon-tunnel-core`). Built in the **Oryvex** Ink Obsidian & Royal Blue ecosystem.
