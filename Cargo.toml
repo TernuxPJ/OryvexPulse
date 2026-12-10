@@ -1,6 +1,6 @@
 [package]
 name = "oryvexpulse"
-version = "1.0.14"
+version = "1.0.0"
 edition = "2021"
 description = "OryvexPulse — Native Rust Ink Obsidian GUI VPN combining MASQUE + Psiphon with full country selection"
 license = "AGPL-3.0-or-later"

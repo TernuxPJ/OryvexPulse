@@ -147,14 +147,6 @@ jobs:
             target: aarch64-unknown-linux-gnu
             bundle_platform: linux-arm64
             asset_name: OryvexPulse-linux-arm64
-          - os: macos-15
-            target: x86_64-apple-darwin
-            bundle_platform: macos-64
-            asset_name: OryvexPulse-macos-x64
-          - os: macos-15
-            target: aarch64-apple-darwin
-            bundle_platform: macos-arm64
-            asset_name: OryvexPulse-macos-arm64
 
     runs-on: ${{ matrix.os }}
 

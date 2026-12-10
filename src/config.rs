@@ -204,12 +204,7 @@ impl PulseConfig {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
 
-        #[cfg(target_os = "macos")]
-        let base = std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
-            .unwrap_or_else(std::env::temp_dir);
-
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        #[cfg(not(target_os = "windows"))]
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))

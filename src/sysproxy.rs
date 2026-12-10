@@ -94,42 +94,6 @@ public static class WinInetRefresh {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub fn set_system_proxy(enable: bool, http_port: u16) -> Result<String, String> {
-    use std::process::Command;
-    let out = Command::new("networksetup")
-        .arg("-listallnetworkservices")
-        .output()
-        .map_err(|e| format!("networksetup failed: {e}"))?;
-    let services = String::from_utf8_lossy(&out.stdout);
-    for svc in services.lines().skip(1) {
-        let svc = svc.trim();
-        if svc.is_empty() || svc.starts_with('*') {
-            continue;
-        }
-        if enable {
-            let _ = Command::new("networksetup")
-                .args(["-setwebproxy", svc, "127.0.0.1", &http_port.to_string()])
-                .status();
-            let _ = Command::new("networksetup")
-                .args(["-setsecurewebproxy", svc, "127.0.0.1", &http_port.to_string()])
-                .status();
-        } else {
-            let _ = Command::new("networksetup")
-                .args(["-setwebproxystate", svc, "off"])
-                .status();
-            let _ = Command::new("networksetup")
-                .args(["-setsecurewebproxystate", svc, "off"])
-                .status();
-        }
-    }
-    Ok(if enable {
-        format!("macOS system proxy enabled (127.0.0.1:{http_port})")
-    } else {
-        "macOS system proxy disabled".to_string()
-    })
-}
-
 #[cfg(target_os = "linux")]
 pub fn set_system_proxy(enable: bool, http_port: u16) -> Result<String, String> {
     use std::process::Command;

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # OryvexPulse automated core + signed Psiphon server list bundler
 # Usage: bash scripts/fetch-core-bundle.sh <platform> <output-bin-dir>
-# Supported platforms: windows-64, linux-64, linux-arm64, macos-64, macos-arm64
+# Supported platforms: windows-64, linux-64, linux-arm64
 
 PLATFORM="${1:-}"
 OUT_BIN="${2:-./bin}"
@@ -11,7 +11,7 @@ AETHER_REPO="https://github.com/patterniha/Aether"
 PSIPHON_URL="https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed"
 
 if [[ -z "$PLATFORM" ]]; then
-  echo "Usage: $0 <windows-64|linux-64|linux-arm64|macos-64|macos-arm64> [out-bin-dir]" >&2
+  echo "Usage: $0 <windows-64|linux-64|linux-arm64> [out-bin-dir]" >&2
   exit 1
 fi
 
@@ -19,8 +19,6 @@ case "$PLATFORM" in
   windows-64|windows-arm64) ASSET="aether-windows-x86_64.zip"; IS_WIN=1 ;;
   linux-64)    ASSET="aether-linux-x86_64-musl.tar.gz"; IS_WIN=0 ;;
   linux-arm64) ASSET="aether-linux-aarch64-musl.tar.gz"; IS_WIN=0 ;;
-  macos-64)    ASSET="aether-macos-x86_64.tar.gz"; IS_WIN=0 ;;
-  macos-arm64) ASSET="aether-macos-arm64.tar.gz"; IS_WIN=0 ;;
   *) echo "Unsupported platform: $PLATFORM" >&2; exit 1 ;;
 esac
 
