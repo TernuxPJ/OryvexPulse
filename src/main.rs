@@ -20,7 +20,7 @@ use crate::config::{country_label, PulseConfig, ALL_CDN_SETS, KNOWN_COUNTRIES};
 use crate::process::{check_bundle_status, PulseProcess, CoreEvent, CorePaths};
 use crate::psiphon::download_server_list;
 use crate::sysproxy::{check_exit_ip, set_system_proxy};
-use crate::updater::{check_latest_release, download_and_launch_installer, open_url, ReleaseUpdate, UpdateCheckOutcome};
+use crate::updater::{check_latest_release, download_and_launch_installer, open_url, DownloadEvent, ReleaseUpdate, UpdateCheckOutcome};
 
 const MAX_LOGS: usize = 400;
 const ORYVEXPULSE_ICON_RGBA: &[u8] = include_bytes!("../branding/oryvexpulse-icon-64.rgba");
@@ -221,7 +221,8 @@ struct OryvexPulseApp {
     logs: VecDeque<String>,
     available_regions: Vec<String>,
     app_update_rx: Option<Receiver<UpdateCheckOutcome>>,
-    app_dl_rx: Option<Receiver<Result<String, String>>>,
+    app_dl_rx: Option<Receiver<DownloadEvent>>,
+    app_dl_progress: Option<(u64, Option<u64>)>,
     available_update: Option<ReleaseUpdate>,
     app_update_status: String,
 }
@@ -257,6 +258,7 @@ impl OryvexPulseApp {
             available_regions: regions.into_iter().collect(),
             app_update_rx: None,
             app_dl_rx: None,
+            app_dl_progress: None,
             available_update: None,
             app_update_status: String::new(),
         }
@@ -289,11 +291,12 @@ impl OryvexPulseApp {
                 return;
             }
             self.app_update_status = format!("Downloading {name}...");
+            self.app_dl_progress = Some((0, None));
             self.push_log(format!("[updater] Downloading {name}..."));
             let (tx, rx) = mpsc::channel();
             self.app_dl_rx = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(download_and_launch_installer(&url, &name));
+                download_and_launch_installer(&url, &name, &tx);
             });
         } else {
             open_url(&upd.page_url);
@@ -473,20 +476,34 @@ impl OryvexPulseApp {
             }
         }
 
+        let mut dl_done = false;
+        let mut dl_events = Vec::new();
         if let Some(rx) = &self.app_dl_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.app_dl_rx = None;
-                match res {
-                    Ok(path) => {
-                        self.app_update_status = "Installer launched".to_string();
-                        self.push_log(format!("[updater] Launched installer: {path}"));
-                    }
-                    Err(e) => {
-                        self.app_update_status = "Download failed".to_string();
-                        self.push_log(format!("[updater] {e}"));
-                    }
+            while let Ok(ev) = rx.try_recv() {
+                dl_events.push(ev);
+            }
+        }
+        for ev in dl_events {
+            match ev {
+                DownloadEvent::Progress { downloaded, total } => {
+                    self.app_dl_progress = Some((downloaded, total));
+                }
+                DownloadEvent::Finished(path) => {
+                    dl_done = true;
+                    self.app_dl_progress = None;
+                    self.app_update_status = "Installer launched".to_string();
+                    self.push_log(format!("[updater] Launched installer: {path}"));
+                }
+                DownloadEvent::Failed(e) => {
+                    dl_done = true;
+                    self.app_dl_progress = None;
+                    self.app_update_status = "Download failed".to_string();
+                    self.push_log(format!("[updater] {e}"));
                 }
             }
+        }
+        if dl_done {
+            self.app_dl_rx = None;
         }
 
         if let Some(rx) = &self.update_rx {
@@ -558,7 +575,8 @@ impl eframe::App for OryvexPulseApp {
             )
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
+                    let compact = ui.available_width() < 640.0;
+                    ui.horizontal_wrapped(|ui| {
                         egui::Frame::default()
                             .fill(p.primary)
                             .rounding(egui::Rounding::same(6.0))
@@ -578,10 +596,34 @@ impl eframe::App for OryvexPulseApp {
                                 .strong(),
                         );
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
-                                self.cfg.save();
-                            }
+                        if !compact {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
+                                    self.cfg.save();
+                                }
+                                let checking = self.app_update_rx.is_some();
+                                if ui
+                                    .add_enabled(
+                                        !checking,
+                                        egui::Button::new(if checking { "Checking..." } else { "Check Updates" }),
+                                    )
+                                    .clicked()
+                                {
+                                    self.start_app_update_check(true);
+                                }
+                                if !self.app_update_status.is_empty() && self.available_update.is_none() {
+                                    ui.label(
+                                        egui::RichText::new(&self.app_update_status)
+                                            .color(p.muted)
+                                            .size(12.0),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                    if compact {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
                             let checking = self.app_update_rx.is_some();
                             if ui
                                 .add_enabled(
@@ -592,6 +634,9 @@ impl eframe::App for OryvexPulseApp {
                             {
                                 self.start_app_update_check(true);
                             }
+                            if ui.checkbox(&mut self.cfg.light_mode, "Light").changed() {
+                                self.cfg.save();
+                            }
                             if !self.app_update_status.is_empty() && self.available_update.is_none() {
                                 ui.label(
                                     egui::RichText::new(&self.app_update_status)
@@ -600,7 +645,7 @@ impl eframe::App for OryvexPulseApp {
                                 );
                             }
                         });
-                    });
+                    }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         let (st_label, st_color) = match self.conn_state {
@@ -648,6 +693,24 @@ impl eframe::App for OryvexPulseApp {
                                         open_url(&upd.page_url);
                                     }
                                 });
+                                if let Some((downloaded, total)) = self.app_dl_progress {
+                                    ui.add_space(6.0);
+                                    let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                                    let (frac, label) = if let Some(tot) = total {
+                                        let frac = (downloaded as f32 / tot.max(1) as f32).clamp(0.0, 1.0);
+                                        let pct = (frac * 100.0).round() as u32;
+                                        let mb_tot = tot as f64 / (1024.0 * 1024.0);
+                                        (frac, format!("Downloading v{}... {pct}% ({mb_done:.1} / {mb_tot:.1} MB)", upd.version))
+                                    } else {
+                                        (0.35_f32, format!("Downloading v{}... {mb_done:.1} MB", upd.version))
+                                    };
+                                    ui.add(
+                                        egui::ProgressBar::new(frac)
+                                            .fill(p.primary)
+                                            .text(label)
+                                            .animate(total.is_none()),
+                                    );
+                                }
                             });
                     }
                 });

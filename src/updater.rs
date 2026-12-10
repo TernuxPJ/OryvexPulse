@@ -1,6 +1,7 @@
 use serde_json::Value;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::Command;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 const RELEASES_API: &str = "https://api.github.com/repos/TernuxPJ/OryvexPulse/releases/latest";
@@ -18,6 +19,13 @@ pub enum UpdateCheckOutcome {
     UpToDate(String),
     Available(ReleaseUpdate),
     Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum DownloadEvent {
+    Progress { downloaded: u64, total: Option<u64> },
+    Finished(String),
+    Failed(String),
 }
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -109,7 +117,12 @@ pub fn check_latest_release(current_version: &str) -> UpdateCheckOutcome {
 pub fn open_url(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
     }
     #[cfg(unix)]
     {
@@ -117,28 +130,73 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub fn download_and_launch_installer(url: &str, filename: &str) -> Result<String, String> {
+pub fn download_and_launch_installer(url: &str, filename: &str, tx: &Sender<DownloadEvent>) {
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(120))
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
         .build();
-    let resp = agent
+    let resp = match agent
         .get(url)
         .set("User-Agent", "OryvexPulse-Updater")
         .call()
-        .map_err(|e| format!("Download failed: {e}"))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.send(DownloadEvent::Failed(format!("Download failed: {e}")));
+            return;
+        }
+    };
 
-    let mut bytes = Vec::new();
-    resp.into_reader()
-        .take(250 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Read failed: {e}"))?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0);
+    let _ = tx.send(DownloadEvent::Progress {
+        downloaded: 0,
+        total,
+    });
 
     let target_path = std::env::temp_dir().join(filename);
-    std::fs::write(&target_path, &bytes).map_err(|e| format!("Write failed: {e}"))?;
+    let mut file = match std::fs::File::create(&target_path) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = tx.send(DownloadEvent::Failed(format!("Write failed: {e}")));
+            return;
+        }
+    };
 
-    Command::new(&target_path)
-        .spawn()
-        .map_err(|e| format!("Failed to launch installer: {e}"))?;
+    let mut reader = resp.into_reader().take(250 * 1024 * 1024);
+    let mut buf = [0u8; 64 * 1024];
+    let mut downloaded: u64 = 0;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = file.write_all(&buf[..n]) {
+                    let _ = tx.send(DownloadEvent::Failed(format!("Write failed: {e}")));
+                    return;
+                }
+                downloaded += n as u64;
+                let _ = tx.send(DownloadEvent::Progress { downloaded, total });
+            }
+            Err(e) => {
+                let _ = tx.send(DownloadEvent::Failed(format!("Read failed: {e}")));
+                return;
+            }
+        }
+    }
+    if let Err(e) = file.flush() {
+        let _ = tx.send(DownloadEvent::Failed(format!("Flush failed: {e}")));
+        return;
+    }
+    drop(file);
 
-    Ok(target_path.display().to_string())
+    if let Err(e) = Command::new(&target_path).spawn() {
+        let _ = tx.send(DownloadEvent::Failed(format!(
+            "Failed to launch installer: {e}"
+        )));
+        return;
+    }
+
+    let _ = tx.send(DownloadEvent::Finished(target_path.display().to_string()));
 }
