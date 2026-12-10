@@ -35,7 +35,7 @@ concurrency:
 jobs:
   prepare-tag:
     name: Sync Version, Auto-Tag & Push
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
@@ -130,7 +130,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundle_platform: windows-64
             asset_name: OryvexPulse-windows-x64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             bundle_platform: linux-64
             asset_name: OryvexPulse-linux-x64
@@ -241,7 +241,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release (${{ needs.prepare-tag.outputs.tag }})
     needs: [prepare-tag, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
