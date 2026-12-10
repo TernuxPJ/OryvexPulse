@@ -76,6 +76,9 @@ pub struct PulseConfig {
     pub ech_enabled: bool,
     pub ech_dns: String,
     pub ech_domain: String,
+    pub cf_relay_enabled: bool,
+    pub cf_relay_url: String,
+    pub cf_worker_name: String,
     pub scan_mode: String,         // turbo | balanced | thorough | verified | ironclad
     pub obfuscation: String,       // auto | off | light | firewall | balanced | gfw | aggressive
     pub ip_version: String,        // v4 | v6 | both
@@ -118,6 +121,9 @@ impl Default for PulseConfig {
             ech_enabled: false,
             ech_dns: DEFAULT_ECH_DNS.to_string(),
             ech_domain: DEFAULT_ECH_DOMAIN.to_string(),
+            cf_relay_enabled: false,
+            cf_relay_url: String::new(),
+            cf_worker_name: "oryvexpulse-relay".to_string(),
             scan_mode: "balanced".to_string(),
             obfuscation: "auto".to_string(),
             ip_version: "v4".to_string(),

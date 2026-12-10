@@ -11,6 +11,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -66,9 +67,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabMasqueBtn: Button
     private lateinit var tabPsiphonBtn: Button
     private lateinit var tabProxyBtn: Button
+    private lateinit var tabRelayBtn: Button
     private lateinit var tabMasquePane: LinearLayout
     private lateinit var tabPsiphonPane: LinearLayout
     private lateinit var tabProxyPane: LinearLayout
+    private lateinit var tabRelayPane: LinearLayout
+    private lateinit var relayEnabledBox: CheckBox
+    private lateinit var relayUrlEdit: EditText
+    private lateinit var relayTokenEdit: EditText
+    private lateinit var relayStatusText: TextView
     private var latestRelease: ReleaseUpdate? = null
     private val logListener: (String) -> Unit = {
         runOnUiThread { logView.text = LogBus.snapshot() }
@@ -268,10 +275,11 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener { selectTab(idx) }
         }
-        tabMasqueBtn = makeTabBtn("MASQUE & Protocol", 0)
-        tabPsiphonBtn = makeTabBtn("Psiphon & Country", 1)
-        tabProxyBtn = makeTabBtn("Proxy & CLI", 2)
-        tabBar.addView(tabMasqueBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn)
+        tabMasqueBtn = makeTabBtn("MASQUE", 0)
+        tabPsiphonBtn = makeTabBtn("Psiphon", 1)
+        tabProxyBtn = makeTabBtn("CLI", 2)
+        tabRelayBtn = makeTabBtn("CF Relay", 3)
+        tabBar.addView(tabMasqueBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn); tabBar.addView(tabRelayBtn)
         root.addView(tabBar)
 
         // Tab 0: MASQUE & Protocol
@@ -344,6 +352,72 @@ class MainActivity : AppCompatActivity() {
         addFieldRow(tabProxyPane, "Effective Aether Core Command", cliPreviewText)
         root.addView(tabProxyPane)
 
+        // Tab 3: Cloudflare Relay (Optional)
+        tabRelayPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+        }
+        tabRelayPane.addView(TextView(this).apply {
+            text = "Optional personal Cloudflare Worker relay. Routes ECH DNS-over-HTTPS (--ech-dns) and Psiphon list updates through your own worker when UDP/53 or 1.1.1.1 is blocked. Your API token is used once to deploy and is never saved."
+            setTextColor(TEXT_MUT); textSize = 11.5f; setPadding(0, 0, 0, dp(8))
+        })
+        relayEnabledBox = CheckBox(this).apply {
+            text = "Enable Optional Cloudflare Relay"; isChecked = cfg.cfRelayEnabled; setTextColor(TEXT_PRI); textSize = 13f
+            setOnCheckedChangeListener { _, checked -> cfg.cfRelayEnabled = checked; onConfigChanged() }
+        }
+        tabRelayPane.addView(relayEnabledBox)
+
+        relayUrlEdit = makeEdit(cfg.cfRelayUrl) { cfg.cfRelayUrl = it; onConfigChanged() }.apply {
+            hint = "https://oryvexpulse-relay.<subdomain>.workers.dev"
+        }
+        addFieldRow(tabRelayPane, "Relay Worker URL", relayUrlEdit)
+
+        val workerNameEdit = makeEdit(cfg.cfWorkerName) { cfg.cfWorkerName = it; onConfigChanged() }.apply {
+            hint = "oryvexpulse-relay"
+        }
+        addFieldRow(tabRelayPane, "Worker Name", workerNameEdit)
+
+        relayTokenEdit = makeEdit("") {}.apply {
+            hint = "Cloudflare API Token (Edit Workers · not saved)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        addFieldRow(tabRelayPane, "Cloudflare API Token (One-Time Deploy)", relayTokenEdit)
+
+        val relayBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(4))
+        }
+        val deployBtn = Button(this).apply {
+            text = "Deploy with Token"; isAllCaps = false; textSize = 12f; setTextColor(Color.WHITE)
+            background = pillBg(BLUE, radiusDp = 10); setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener { deployCloudflareRelay() }
+        }
+        val testRelayBtn = Button(this).apply {
+            text = "Test Relay"; isAllCaps = false; textSize = 12f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener { testCloudflareRelay() }
+        }
+        val getTokenBtn = Button(this).apply {
+            text = "Get Token"; isAllCaps = false; textSize = 12f; setTextColor(TEXT_PRI)
+            background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(8)
+            }
+            setOnClickListener {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/profile/api-tokens")))
+            }
+        }
+        relayBtnRow.addView(deployBtn); relayBtnRow.addView(testRelayBtn); relayBtnRow.addView(getTokenBtn)
+        tabRelayPane.addView(relayBtnRow)
+
+        relayStatusText = TextView(this).apply {
+            text = ""; setTextColor(EMERALD); textSize = 12f; setPadding(0, dp(6), 0, 0)
+        }
+        tabRelayPane.addView(relayStatusText)
+        root.addView(tabRelayPane)
+
         // Live Core Logs card
         val logHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, dp(6))
@@ -395,9 +469,11 @@ class MainActivity : AppCompatActivity() {
         tabMasquePane.visibility = if (idx == 0) View.VISIBLE else View.GONE
         tabPsiphonPane.visibility = if (idx == 1) View.VISIBLE else View.GONE
         tabProxyPane.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabRelayPane.visibility = if (idx == 3) View.VISIBLE else View.GONE
         tabMasqueBtn.background = pillBg(if (idx == 0) BLUE else INPUT_BG, if (idx == 0) BLUE else BORDER, 10)
         tabPsiphonBtn.background = pillBg(if (idx == 1) BLUE else INPUT_BG, if (idx == 1) BLUE else BORDER, 10)
         tabProxyBtn.background = pillBg(if (idx == 2) BLUE else INPUT_BG, if (idx == 2) BLUE else BORDER, 10)
+        tabRelayBtn.background = pillBg(if (idx == 3) BLUE else INPUT_BG, if (idx == 3) BLUE else BORDER, 10)
     }
 
     private fun toggleVpn() {
@@ -481,6 +557,65 @@ class MainActivity : AppCompatActivity() {
                     }
                 }.onFailure { err ->
                     if (manual) Toast.makeText(this, "Update check failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun deployCloudflareRelay() {
+        val token = relayTokenEdit.text?.toString()?.trim().orEmpty()
+        if (token.isEmpty()) {
+            relayStatusText.setTextColor(AMBER)
+            relayStatusText.text = "Paste a Cloudflare API Token first."
+            return
+        }
+        val name = cfg.cfWorkerName.trim().ifEmpty { "oryvexpulse-relay" }
+        relayStatusText.setTextColor(TEXT_MUT)
+        relayStatusText.text = "Deploying worker '$name' to Cloudflare..."
+        LogBus.post("[cf-relay] Deploying worker '$name' via Cloudflare API...")
+        Thread {
+            val res = CloudflareRelayDeployer.deploy(token, name)
+            runOnUiThread {
+                res.onSuccess { url ->
+                    cfg.cfRelayUrl = url
+                    cfg.cfRelayEnabled = true
+                    relayUrlEdit.setText(url)
+                    relayEnabledBox.isChecked = true
+                    relayTokenEdit.setText("")
+                    onConfigChanged()
+                    relayStatusText.setTextColor(EMERALD)
+                    relayStatusText.text = "Deployed & enabled: $url"
+                    LogBus.post("[cf-relay] Deployed successfully: $url")
+                    Toast.makeText(this, "Cloudflare Relay deployed!", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    relayStatusText.setTextColor(AMBER)
+                    relayStatusText.text = "Deploy failed: ${err.message}"
+                    LogBus.post("[cf-relay] Deploy failed: ${err.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun testCloudflareRelay() {
+        val url = cfg.cfRelayUrl.trim()
+        if (url.isEmpty()) {
+            relayStatusText.setTextColor(AMBER)
+            relayStatusText.text = "Enter or deploy a Relay URL first."
+            return
+        }
+        relayStatusText.setTextColor(TEXT_MUT)
+        relayStatusText.text = "Testing relay health..."
+        Thread {
+            val res = CloudflareRelayDeployer.testHealth(url)
+            runOnUiThread {
+                res.onSuccess { ms ->
+                    relayStatusText.setTextColor(EMERALD)
+                    relayStatusText.text = "Relay online ($ms ms)"
+                    LogBus.post("[cf-relay] Health check OK ($ms ms)")
+                }.onFailure { err ->
+                    relayStatusText.setTextColor(AMBER)
+                    relayStatusText.text = "Test failed: ${err.message}"
+                    LogBus.post("[cf-relay] Health check failed: ${err.message}")
                 }
             }
         }.start()

@@ -42,6 +42,7 @@
 - **Full Country Exit Routing:** Pick from **Best / Fastest Auto** or lock egress to specific ISO-3166 countries with on-demand Psiphon server list refreshes.
 - **OryvexVPN-Style Hero Connect Orb:** Centered interactive glowing **CONNECT / CANCEL / DISCONNECT** orb with live state rings (Royal Blue idle, Amber connecting, Emerald active), route summary, and instant dark/light theme toggle across desktop and Android.
 - **Automated Windows System Proxy & Android Whole-Device TUN:** Configures and cleanly restores Windows HTTP/SOCKS system proxy settings on connect/disconnect, routes full device traffic on Android 7.0+/8.0+ via native `hev-socks5-tunnel` only after verified tunnel readiness, and probes your real exit IP & country directly through the tunnel.
+- **Resilient ECH & Optional Cloudflare Relay:** Routes ECH DNS-over-HTTPS (`--ech-dns`) through HTTPS or your optional self-hosted Cloudflare Worker (`cloudflare-relay/`) with automatic clean no-ECH fallback on networks that block `udp://1.1.1.1:53`, plus one-click in-app Worker deployment via a one-time Cloudflare API Token (never saved to disk).
 - **Zero-Runtime Native Binaries & Universal Android APKs:** Compiled to a single stripped Rust release executable (`LTO`, `opt-level = 3`, `panic = "abort"`) with Inno Setup 6 Windows installer, Linux x64/ARM64 bundles, and signed Android Universal / `arm64-v8a` / `armeabi-v7a` APKs published via GitHub Releases.
 
 ---
@@ -145,6 +146,10 @@ OryvexPulse/
 │   ├── oryvexpulse-icon-64.rgba      # Embedded 64x64 RGBA window icon
 │   ├── oryvexpulse-icon.ico          # Multi-size Windows icon
 │   └── oryvexpulse-banner.png        # High-resolution PNG banner
+├── cloudflare-relay/                 # Optional self-hosted Cloudflare Worker relay (DoH/ECH + Psiphon mirror)
+│   ├── worker.js                     # ES Module Worker (/dns-query, /ech-key, /psiphon-servers, /?health=1)
+│   ├── wrangler.toml                 # Wrangler deployment config
+│   └── README.md                     # Manual & in-app one-click token deployment guide
 ├── installer/
 │   └── windows/
 │       └── OryvexPulse.iss           # Inno Setup 6 Windows installer script
@@ -153,6 +158,7 @@ OryvexPulse/
 ├── src/
 │   ├── main.rs                       # Native egui app, Ink Obsidian theme & Hero Connect Orb
 │   ├── args.rs                       # Core CLI argument builder
+│   ├── cf_relay.rs                   # Optional Cloudflare Workers API deployer & health checker
 │   ├── config.rs                     # Persistent config, CDN sets & ISO country list
 │   ├── process.rs                    # Async child process supervisor & bundle verification
 │   ├── psiphon.rs                    # Psiphon server list downloader & decoder

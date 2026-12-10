@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod args;
+mod cf_relay;
 mod config;
 mod process;
 mod psiphon;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::args::build_core_args;
+use crate::cf_relay::{deploy_cloudflare_relay, test_relay_health};
 use crate::config::{country_label, PulseConfig, ALL_CDN_SETS, KNOWN_COUNTRIES};
 use crate::process::{check_bundle_status, PulseProcess, CoreEvent, CorePaths};
 use crate::psiphon::download_server_list;
@@ -62,6 +64,7 @@ enum SettingsTab {
     Masque,
     Psiphon,
     Proxy,
+    Relay,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,6 +228,11 @@ struct OryvexPulseApp {
     app_dl_progress: Option<(u64, Option<u64>)>,
     available_update: Option<ReleaseUpdate>,
     app_update_status: String,
+    cf_api_token: String,
+    cf_deploy_rx: Option<Receiver<Result<String, String>>>,
+    cf_test_rx: Option<Receiver<Result<u128, String>>>,
+    cf_status: String,
+    ech_fallback_used: bool,
 }
 
 impl OryvexPulseApp {
@@ -261,6 +269,11 @@ impl OryvexPulseApp {
             app_dl_progress: None,
             available_update: None,
             app_update_status: String::new(),
+            cf_api_token: String::new(),
+            cf_deploy_rx: None,
+            cf_test_rx: None,
+            cf_status: String::new(),
+            ech_fallback_used: false,
         }
     }
 
@@ -311,15 +324,27 @@ impl OryvexPulseApp {
     }
 
     fn start_vpn(&mut self) {
+        self.ech_fallback_used = false;
+        self.start_vpn_internal(false);
+    }
+
+    fn start_vpn_internal(&mut self, force_no_ech: bool) {
         self.cfg.save();
+        let mut launch_cfg = self.cfg.clone();
+        if force_no_ech {
+            launch_cfg.ech_enabled = false;
+        }
         let (tx, rx) = mpsc::channel();
-        match PulseProcess::start(&self.cfg, tx) {
+        match PulseProcess::start(&launch_cfg, tx) {
             Ok(proc) => {
                 self.process = Some(proc);
                 self.core_rx = Some(rx);
                 self.conn_state = ConnState::Connecting;
-                self.status_line = format!("Connecting: {}", self.cfg.active_route_summary());
-
+                self.status_line = if force_no_ech {
+                    format!("Connecting (ECH fallback): {}", self.cfg.active_route_summary())
+                } else {
+                    format!("Connecting: {}", self.cfg.active_route_summary())
+                };
             }
             Err(e) => {
                 self.conn_state = ConnState::Disconnected;
@@ -327,6 +352,43 @@ impl OryvexPulseApp {
                 self.push_log(format!("[error] {e}"));
             }
         }
+    }
+
+    fn trigger_cf_deploy(&mut self) {
+        if self.cf_deploy_rx.is_some() {
+            return;
+        }
+        let token = self.cf_api_token.trim().to_string();
+        if token.is_empty() {
+            self.cf_status = "Paste a Cloudflare API Token first.".to_string();
+            return;
+        }
+        let name = self.cfg.cf_worker_name.clone();
+        self.cfg.save();
+        self.cf_status = "Deploying worker to Cloudflare...".to_string();
+        self.push_log(format!("[cf-relay] Deploying worker '{name}' via Cloudflare API..."));
+        let (tx, rx) = mpsc::channel();
+        self.cf_deploy_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(deploy_cloudflare_relay(&token, &name));
+        });
+    }
+
+    fn trigger_cf_test(&mut self) {
+        if self.cf_test_rx.is_some() {
+            return;
+        }
+        let url = self.cfg.cf_relay_url.trim().to_string();
+        if url.is_empty() {
+            self.cf_status = "Enter or deploy a Relay URL first.".to_string();
+            return;
+        }
+        self.cf_status = "Testing relay health...".to_string();
+        let (tx, rx) = mpsc::channel();
+        self.cf_test_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(test_relay_health(&url));
+        });
     }
 
     fn stop_vpn(&mut self) {
@@ -414,6 +476,18 @@ impl OryvexPulseApp {
                         self.available_regions = merged.into_iter().collect();
                         self.cfg.remembered_regions = self.available_regions.clone();
                         self.cfg.save();
+                    }
+                    CoreEvent::EchFallback => {
+                        if !self.ech_fallback_used && self.cfg.ech_enabled {
+                            self.ech_fallback_used = true;
+                            self.push_log("[oryvexpulse] ECH DNS blocked on this network — retrying cleanly without ECH...");
+                            if let Some(mut p) = self.process.take() {
+                                p.stop();
+                            }
+                            self.core_rx = None;
+                            self.start_vpn_internal(true);
+                            return;
+                        }
                     }
                     CoreEvent::Exited(msg) => {
                         self.push_log(msg);
@@ -525,6 +599,42 @@ impl OryvexPulseApp {
                 }
             }
         }
+
+        if let Some(rx) = &self.cf_deploy_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.cf_deploy_rx = None;
+                match res {
+                    Ok(url) => {
+                        self.cfg.cf_relay_url = url.clone();
+                        self.cfg.cf_relay_enabled = true;
+                        self.cfg.save();
+                        self.cf_api_token.clear();
+                        self.cf_status = format!("Deployed & enabled: {url}");
+                        self.push_log(format!("[cf-relay] Deployed successfully: {url}"));
+                    }
+                    Err(e) => {
+                        self.cf_status = format!("Deploy failed: {e}");
+                        self.push_log(format!("[cf-relay] Deploy failed: {e}"));
+                    }
+                }
+            }
+        }
+
+        if let Some(rx) = &self.cf_test_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.cf_test_rx = None;
+                match res {
+                    Ok(ms) => {
+                        self.cf_status = format!("Relay online ({ms} ms)");
+                        self.push_log(format!("[cf-relay] Health check OK ({ms} ms)"));
+                    }
+                    Err(e) => {
+                        self.cf_status = format!("Test failed: {e}");
+                        self.push_log(format!("[cf-relay] Health check failed: {e}"));
+                    }
+                }
+            }
+        }
     }
 
     fn country_options(&self) -> Vec<String> {
@@ -561,7 +671,7 @@ impl eframe::App for OryvexPulseApp {
         apply_oryvex_theme(ctx, self.cfg.light_mode);
         let p = palette(self.cfg.light_mode);
 
-        if self.process.is_some() || self.ip_rx.is_some() || self.update_rx.is_some() || self.app_update_rx.is_some() || self.app_dl_rx.is_some() {
+        if self.process.is_some() || self.ip_rx.is_some() || self.update_rx.is_some() || self.app_update_rx.is_some() || self.app_dl_rx.is_some() || self.cf_deploy_rx.is_some() || self.cf_test_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
 
@@ -931,11 +1041,12 @@ impl eframe::App for OryvexPulseApp {
                     ui.add_space(12.0);
 
                     // 2. Centered Settings Tabs Bar
-                    ui.columns(3, |cols| {
+                    ui.columns(4, |cols| {
                         let tabs = [
                             (SettingsTab::Masque, "MASQUE & Protocol"),
                             (SettingsTab::Psiphon, "Psiphon & Country"),
                             (SettingsTab::Proxy, "Proxy & CLI Preview"),
+                            (SettingsTab::Relay, "CF Relay (Optional)"),
                         ];
                         for (i, (tab, label)) in tabs.into_iter().enumerate() {
                             let active = self.tab == tab;
@@ -961,6 +1072,7 @@ impl eframe::App for OryvexPulseApp {
                             SettingsTab::Masque => self.render_masque_tab(ui, p),
                             SettingsTab::Psiphon => self.render_psiphon_tab(ui, p),
                             SettingsTab::Proxy => self.render_proxy_tab(ui, p),
+                            SettingsTab::Relay => self.render_relay_tab(ui, p),
                         });
                     });
                     });
@@ -1354,6 +1466,109 @@ impl OryvexPulseApp {
             self.cfg.light_mode = light;
             self.cfg.save();
             self.push_log("[oryvexpulse] Settings reset to defaults (MASQUE + Psiphon Chain).");
+        }
+    }
+
+    fn render_relay_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
+        ui.label(
+            egui::RichText::new("Cloudflare Relay (Optional)")
+                .color(p.text)
+                .strong()
+                .size(15.0),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "Optional personal Cloudflare Worker relay. When enabled, ECH DNS-over-HTTPS (--ech-dns) routes through your worker so ECH works even when UDP/53 or 1.1.1.1 is blocked. Your API token is used once to deploy and is never saved to disk.",
+            )
+            .color(p.muted)
+            .size(12.0),
+        );
+        ui.add_space(10.0);
+
+        let mut changed = false;
+        egui::Grid::new("cf_relay_grid")
+            .num_columns(2)
+            .spacing([18.0, 10.0])
+            .show(ui, |ui| {
+                ui.label("Status:");
+                changed |= ui
+                    .checkbox(
+                        &mut self.cfg.cf_relay_enabled,
+                        "Enable Optional Cloudflare Relay",
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Relay Worker URL:");
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.cfg.cf_relay_url)
+                                .hint_text("https://oryvexpulse-relay.<subdomain>.workers.dev")
+                                .desired_width(320.0),
+                        )
+                        .changed();
+                    let testing = self.cf_test_rx.is_some();
+                    if ui
+                        .add_enabled(!testing, egui::Button::new(if testing { "Testing..." } else { "Test" }))
+                        .clicked()
+                    {
+                        self.trigger_cf_test();
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Worker Name:");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.cfg.cf_worker_name)
+                            .hint_text("oryvexpulse-relay")
+                            .desired_width(220.0),
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Cloudflare API Token:");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.cf_api_token)
+                            .password(true)
+                            .hint_text("Edit Cloudflare Workers token (not saved)")
+                            .desired_width(260.0),
+                    );
+                    let deploying = self.cf_deploy_rx.is_some();
+                    if ui
+                        .add_enabled(
+                            !deploying,
+                            primary_button(
+                                if deploying { "Deploying..." } else { "Deploy with Token" },
+                                p.primary,
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.trigger_cf_deploy();
+                    }
+                    if ui.button("Get Token").clicked() {
+                        open_url("https://dash.cloudflare.com/profile/api-tokens");
+                    }
+                });
+                ui.end_row();
+            });
+
+        if changed {
+            self.cfg.save();
+        }
+
+        if !self.cf_status.is_empty() {
+            ui.add_space(8.0);
+            let st_color = if self.cf_status.contains("failed") || self.cf_status.contains("first") {
+                p.warning
+            } else {
+                p.success
+            };
+            ui.label(egui::RichText::new(&self.cf_status).color(st_color).strong());
         }
     }
 }

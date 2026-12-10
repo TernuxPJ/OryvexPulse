@@ -70,7 +70,14 @@ pub fn build_core_args(cfg: &PulseConfig, psiphon_entries_path: Option<&Path>) -
             if cfg.ech_enabled {
                 args.push("--ech".to_string());
                 args.push("auto".to_string());
-                let ech_dns = if cfg.ech_dns.trim().is_empty() {
+                let relay_doh = if cfg.cf_relay_enabled && !cfg.cf_relay_url.trim().is_empty() {
+                    Some(format!("{}/dns-query", cfg.cf_relay_url.trim().trim_end_matches('/')))
+                } else {
+                    None
+                };
+                let ech_dns = if let Some(ref r) = relay_doh {
+                    r.as_str()
+                } else if cfg.ech_dns.trim().is_empty() {
                     DEFAULT_ECH_DNS
                 } else {
                     cfg.ech_dns.trim()

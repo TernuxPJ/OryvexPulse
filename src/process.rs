@@ -13,6 +13,7 @@ pub enum CoreEvent {
     Log(String),
     Ready,
     Regions(Vec<String>),
+    EchFallback,
     Exited(String),
 }
 
@@ -261,6 +262,10 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
             };
             if is_ready {
                 let _ = tx.send(CoreEvent::Ready);
+            }
+            let lower = trimmed.to_lowercase();
+            if lower.contains("no ech key to offer") || lower.contains("error: ech(") {
+                let _ = tx.send(CoreEvent::EchFallback);
             }
             let _ = tx.send(CoreEvent::Log(sanitize_log_line(trimmed)));
         }

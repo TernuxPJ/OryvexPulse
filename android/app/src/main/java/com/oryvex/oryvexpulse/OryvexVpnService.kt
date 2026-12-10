@@ -14,6 +14,7 @@ import hev.htproxy.TProxyService
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 
 class OryvexVpnService : VpnService() {
     companion object {
@@ -103,6 +104,42 @@ class OryvexVpnService : VpnService() {
         }
     }
 
+    private fun launchAetherProcess(
+        cfg: PulseConfig,
+        aetherBin: File,
+        nativeDir: File,
+        dataDir: File,
+        binDir: File,
+        forceNoEch: Boolean
+    ): Process {
+        ensureSymlink(File(nativeDir, "libpsiphon_tunnel_core.so"), File(binDir, "psiphon-tunnel-core"))
+        ensureSymlink(File(nativeDir, "liblyrebird.so"), File(binDir, "lyrebird"))
+        val entriesFile = if (cfg.psiphonBundledList) PulseConfig.ensurePsiphonEntries(this) else null
+        val args = cfg.buildAetherArgs(entriesFile?.absolutePath, forceNoEch = forceNoEch)
+        val cmd = mutableListOf(aetherBin.absolutePath).apply { addAll(args) }
+        LogBus.post("[core] Launching Aether Core: ${cfg.cliPreview(forceNoEch)}")
+        val pb = ProcessBuilder(cmd)
+            .directory(dataDir)
+            .redirectErrorStream(true)
+        val env = pb.environment()
+        val oldPath = env["PATH"] ?: "/system/bin:/system/xbin"
+        env["PATH"] = "${binDir.absolutePath}:${nativeDir.absolutePath}:$oldPath"
+        env["HOME"] = dataDir.absolutePath
+        env["XDG_DATA_HOME"] = dataDir.absolutePath
+        val psiphonLib = File(nativeDir, "libpsiphon_tunnel_core.so")
+        val lyrebirdLib = File(nativeDir, "liblyrebird.so")
+        if (psiphonLib.exists()) {
+            env["AETHER_PSIPHON_BIN"] = psiphonLib.absolutePath
+        }
+        if (lyrebirdLib.exists()) {
+            env["AETHER_LYREBIRD_BIN"] = lyrebirdLib.absolutePath
+        }
+        env["TMPDIR"] = cacheDir.absolutePath
+        env["NO_COLOR"] = "1"
+        env["RUST_LOG_STYLE"] = "never"
+        return pb.start()
+    }
+
     private fun startTunnel(cfg: PulseConfig) {
         teardown()
         stopping = false
@@ -119,83 +156,86 @@ class OryvexVpnService : VpnService() {
                 val fallbackBin = File(nativeDir, "liboryvexpulse_core.so")
                 val useAether = aetherBin.exists()
 
-                val pb: ProcessBuilder
-                if (useAether) {
-                    // Expose psiphon-tunnel-core & lyrebird under their canonical names on PATH
-                    ensureSymlink(File(nativeDir, "libpsiphon_tunnel_core.so"), File(binDir, "psiphon-tunnel-core"))
-                    ensureSymlink(File(nativeDir, "liblyrebird.so"), File(binDir, "lyrebird"))
-                    val entriesFile = if (cfg.psiphonBundledList) PulseConfig.ensurePsiphonEntries(this) else null
-                    val args = cfg.buildAetherArgs(entriesFile?.absolutePath)
-                    val cmd = mutableListOf(aetherBin.absolutePath).apply { addAll(args) }
-                    LogBus.post("[core] Launching Aether Core: ${cfg.cliPreview()}")
-                    pb = ProcessBuilder(cmd)
-                        .directory(dataDir)
-                        .redirectErrorStream(true)
-                    val env = pb.environment()
-                    val oldPath = env["PATH"] ?: "/system/bin:/system/xbin"
-                    env["PATH"] = "${binDir.absolutePath}:${nativeDir.absolutePath}:$oldPath"
-                    env["HOME"] = dataDir.absolutePath
-                    env["XDG_DATA_HOME"] = dataDir.absolutePath
-                    val psiphonLib = File(nativeDir, "libpsiphon_tunnel_core.so")
-                    val lyrebirdLib = File(nativeDir, "liblyrebird.so")
-                    if (psiphonLib.exists()) {
-                        env["AETHER_PSIPHON_BIN"] = psiphonLib.absolutePath
-                    }
-                    if (lyrebirdLib.exists()) {
-                        env["AETHER_LYREBIRD_BIN"] = lyrebirdLib.absolutePath
-                    }
-                    env["TMPDIR"] = cacheDir.absolutePath
-                    env["NO_COLOR"] = "1"
-                    env["RUST_LOG_STYLE"] = "never"
-                } else if (fallbackBin.exists()) {
-                    val cmd = mutableListOf(
-                        fallbackBin.absolutePath,
-                        "-listen", "127.0.0.1:$SOCKS_PORT",
-                        "-http-listen", "127.0.0.1:$HTTP_PORT",
-                        "-data-dir", dataDir.absolutePath
-                    )
-                    if (cfg.psiphonRegion.isNotBlank()) {
-                        cmd.add("-country")
-                        cmd.add(cfg.psiphonRegion.uppercase())
-                    }
-                    LogBus.post("[core] Launching ARMv7 Core ($badge)...")
-                    pb = ProcessBuilder(cmd)
-                        .directory(dataDir)
-                        .redirectErrorStream(true)
-                } else {
+                if (!useAether && !fallbackBin.exists()) {
                     LogBus.post("[error] Native core missing in ${nativeDir.absolutePath}")
                     updateState("disconnected", "Core binary missing")
                     stopSelf()
                     return@Thread
                 }
 
-                val proc = pb.start()
-                coreProc = proc
-
-                Thread {
-                    runCatching {
-                        proc.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { line -> LogBus.post(line) }
-                        }
-                    }
-                }.start()
-
-                LogBus.post("[vpn] Waiting for Aether + Psiphon tunnel to pass real traffic on 127.0.0.1:$SOCKS_PORT...")
                 var ready = false
-                val deadline = System.currentTimeMillis() + 110_000L
-                var attempt = 0
-                while (System.currentTimeMillis() < deadline && !stopping) {
-                    if (!isProcAlive(proc)) {
-                        LogBus.post("[core] Core exited early (code=${proc.exitValue()})")
-                        break
+                var forceNoEch = false
+                val maxRuns = if (useAether && cfg.echEnabled) 2 else 1
+
+                for (runIdx in 0 until maxRuns) {
+                    if (stopping) break
+                    val echFailed = AtomicBoolean(false)
+
+                    val proc = if (useAether) {
+                        launchAetherProcess(cfg, aetherBin, nativeDir, dataDir, binDir, forceNoEch)
+                    } else {
+                        val cmd = mutableListOf(
+                            fallbackBin.absolutePath,
+                            "-listen", "127.0.0.1:$SOCKS_PORT",
+                            "-http-listen", "127.0.0.1:$HTTP_PORT",
+                            "-data-dir", dataDir.absolutePath
+                        )
+                        if (cfg.psiphonRegion.isNotBlank()) {
+                            cmd.add("-country")
+                            cmd.add(cfg.psiphonRegion.uppercase())
+                        }
+                        LogBus.post("[core] Launching ARMv7 Core ($badge)...")
+                        ProcessBuilder(cmd)
+                            .directory(dataDir)
+                            .redirectErrorStream(true)
+                            .start()
                     }
-                    if (probePort("127.0.0.1", SOCKS_PORT) && probeTunnelTraffic(SOCKS_PORT, attempt)) {
-                        ready = true
-                        break
+                    coreProc = proc
+
+                    Thread {
+                        runCatching {
+                            proc.inputStream.bufferedReader().useLines { lines ->
+                                lines.forEach { line ->
+                                    val lower = line.lowercase()
+                                    if (lower.contains("no ech key to offer") || lower.contains("error: ech(")) {
+                                        echFailed.set(true)
+                                    }
+                                    LogBus.post(line)
+                                }
+                            }
+                        }
+                    }.start()
+
+                    LogBus.post("[vpn] Waiting for Aether + Psiphon tunnel to pass real traffic on 127.0.0.1:$SOCKS_PORT...")
+                    val deadline = System.currentTimeMillis() + 110_000L
+                    var attempt = 0
+                    while (System.currentTimeMillis() < deadline && !stopping) {
+                        if (!isProcAlive(proc)) {
+                            LogBus.post("[core] Core exited early (code=${proc.exitValue()})")
+                            // Give log reader a brief moment to flush final error line
+                            try { Thread.sleep(250) } catch (_: Throwable) {}
+                            break
+                        }
+                        if (probePort("127.0.0.1", SOCKS_PORT) && probeTunnelTraffic(SOCKS_PORT, attempt)) {
+                            ready = true
+                            break
+                        }
+                        attempt++
+                        try { Thread.sleep(1500) } catch (_: Throwable) {}
                     }
-                    attempt++
-                    try { Thread.sleep(1500) } catch (_: Throwable) {}
+
+                    if (ready || stopping) break
+
+                    if (useAether && !forceNoEch && echFailed.get()) {
+                        LogBus.post("[vpn] ECH DNS blocked on this network — retrying cleanly without ECH...")
+                        runCatching { proc.destroy() }
+                        coreProc = null
+                        forceNoEch = true
+                        continue
+                    }
+                    break
                 }
+
                 if (!ready || stopping) {
                     LogBus.post("[vpn] Tunnel did not pass real traffic within timeout.")
                     teardown()
@@ -247,7 +287,7 @@ class OryvexVpnService : VpnService() {
                     return@Thread
                 }
 
-                val summary = "Connected · $badge"
+                val summary = if (forceNoEch) "Connected · $badge (no-ECH)" else "Connected · $badge"
                 startForegroundNotif(summary)
                 updateState("connected", summary)
                 LogBus.post("[vpn] Whole-device VPN active via hev-socks5-tunnel (API ${Build.VERSION.SDK_INT})")

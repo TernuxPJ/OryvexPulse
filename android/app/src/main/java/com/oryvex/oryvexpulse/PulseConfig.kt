@@ -23,6 +23,9 @@ data class PulseConfig(
     var psiphonRegion: String = "US",          // "" for Auto or 2-letter ISO
     var psiphonBundledList: Boolean = true,
     var quickReconnect: Boolean = true,
+    var cfRelayEnabled: Boolean = false,
+    var cfRelayUrl: String = "",
+    var cfWorkerName: String = "oryvexpulse-relay",
     var bindPort: Int = 8725,
     var socksPort: Int = 8726,
     var httpPort: Int = 8727
@@ -52,7 +55,7 @@ data class PulseConfig(
         else -> socksPort
     }
 
-    fun buildAetherArgs(entriesPath: String?): List<String> {
+    fun buildAetherArgs(entriesPath: String?, forceNoEch: Boolean = false): List<String> {
         val args = mutableListOf<String>()
         val masqueOverH2 = overMasque() && (masqueTransport == "h2" || psiphonRole == "reverse")
         val primaryBind = if (psiphonRole == "chain") bindPort else socksPort
@@ -89,9 +92,18 @@ data class PulseConfig(
                         args.add(fragmentDelay.trim())
                     }
                 }
-                if (echEnabled) {
+                if (echEnabled && !forceNoEch) {
                     args.add("--ech")
                     args.add("auto")
+                    val echDns = if (cfRelayEnabled && cfRelayUrl.trim().isNotEmpty()) {
+                        "${cfRelayUrl.trim().trimEnd('/')}/dns-query"
+                    } else {
+                        DEFAULT_ECH_DNS
+                    }
+                    args.add("--ech-dns")
+                    args.add(echDns)
+                    args.add("--ech-domain")
+                    args.add(DEFAULT_ECH_DOMAIN)
                 }
             }
             args.add(if (quickReconnect) "--quick-reconnect" else "--no-quick-reconnect")
@@ -142,7 +154,8 @@ data class PulseConfig(
         return args
     }
 
-    fun cliPreview(): String = "oryvex-core " + buildAetherArgs("psiphon_entries.txt").joinToString(" ")
+    fun cliPreview(forceNoEch: Boolean = false): String =
+        "oryvex-core " + buildAetherArgs("psiphon_entries.txt", forceNoEch).joinToString(" ")
 
     fun save(ctx: Context) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -160,12 +173,17 @@ data class PulseConfig(
             .putString("psiphonRegion", psiphonRegion)
             .putBoolean("psiphonBundledList", psiphonBundledList)
             .putBoolean("quickReconnect", quickReconnect)
+            .putBoolean("cfRelayEnabled", cfRelayEnabled)
+            .putString("cfRelayUrl", cfRelayUrl)
+            .putString("cfWorkerName", cfWorkerName)
             .apply()
     }
 
     companion object {
         private const val PREFS = "oryvexpulse_cfg"
         private const val PSIPHON_URL = "https://s3.amazonaws.com//psiphon/web/mjr4-p23r-puwl/server_list_compressed"
+        private const val DEFAULT_ECH_DNS = "https://dns.google/dns-query"
+        private const val DEFAULT_ECH_DOMAIN = "cloudflare-ech.com"
 
         fun load(ctx: Context): PulseConfig {
             val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -183,7 +201,10 @@ data class PulseConfig(
                 psiphonTransport = p.getString("psiphonTransport", "direct") ?: "direct",
                 psiphonRegion = p.getString("psiphonRegion", "US") ?: "US",
                 psiphonBundledList = p.getBoolean("psiphonBundledList", true),
-                quickReconnect = p.getBoolean("quickReconnect", true)
+                quickReconnect = p.getBoolean("quickReconnect", true),
+                cfRelayEnabled = p.getBoolean("cfRelayEnabled", false),
+                cfRelayUrl = p.getString("cfRelayUrl", "") ?: "",
+                cfWorkerName = p.getString("cfWorkerName", "oryvexpulse-relay") ?: "oryvexpulse-relay"
             )
         }
 
@@ -199,17 +220,32 @@ data class PulseConfig(
         }
 
         fun downloadPsiphonServers(ctx: Context): Result<Int> = runCatching {
-            val conn = (URL(PSIPHON_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 45_000
-                setRequestProperty("User-Agent", "OryvexPulse-Android")
+            val cfg = load(ctx)
+            val urls = mutableListOf<String>()
+            if (cfg.cfRelayEnabled && cfg.cfRelayUrl.trim().isNotEmpty()) {
+                urls.add("${cfg.cfRelayUrl.trim().trimEnd('/')}/psiphon-servers")
             }
-            val code = conn.responseCode
-            if (code !in 200..299) error("HTTP $code")
-            val raw = conn.inputStream.use { it.readBytes() }
-            val dataDir = File(ctx.filesDir, "pulse-data").apply { mkdirs() }
-            val entriesFile = File(dataDir, "psiphon_entries.txt")
-            decodeCompressedList(raw, entriesFile)
+            urls.add(PSIPHON_URL)
+
+            var lastErr: Throwable? = null
+            for (u in urls) {
+                val res = runCatching {
+                    val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 20_000
+                        readTimeout = 45_000
+                        setRequestProperty("User-Agent", "OryvexPulse-Android")
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) error("HTTP $code")
+                    val raw = conn.inputStream.use { it.readBytes() }
+                    val dataDir = File(ctx.filesDir, "pulse-data").apply { mkdirs() }
+                    val entriesFile = File(dataDir, "psiphon_entries.txt")
+                    decodeCompressedList(raw, entriesFile)
+                }
+                if (res.isSuccess) return@runCatching res.getOrThrow()
+                lastErr = res.exceptionOrNull()
+            }
+            throw (lastErr ?: IllegalStateException("Download failed"))
         }
 
         private fun decodeCompressedList(raw: ByteArray, outFile: File): Int {
