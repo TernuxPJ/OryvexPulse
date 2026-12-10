@@ -187,6 +187,7 @@ impl PulseConfig {
     }
 
     pub fn writable_data_dir() -> PathBuf {
+        // Prefer per-user writable data directory when installed in read-only locations (e.g. Program Files)
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 let probe = exe_dir.join(".oryvexpulse_write_test");

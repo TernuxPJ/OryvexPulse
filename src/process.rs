@@ -99,7 +99,6 @@ impl PulseProcess {
 
         // Clean any orphaned psiphon/lyrebird helper processes & stale boltdb lock before starting
         cleanup_helper_processes(None, &psiphon_dir);
-        thread::sleep(Duration::from_millis(120));
 
         let mut entries_path: Option<PathBuf> = None;
         if cfg.psiphon_mode_role != "off" && cfg.psiphon_bundled_list && paths.psiphon_dat.exists() {
@@ -205,7 +204,7 @@ fn cleanup_helper_processes(core_pid: Option<u32>, psiphon_dir: &Path) {
                 .status();
         }
         let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/IM", "oryvex-core.exe", "/IM", "psiphon-tunnel-core.exe", "/IM", "lyrebird.exe"])
+            .args(["/F", "/IM", "psiphon-tunnel-core.exe", "/IM", "lyrebird.exe"])
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -215,11 +214,6 @@ fn cleanup_helper_processes(core_pid: Option<u32>, psiphon_dir: &Path) {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = core_pid;
-        let _ = Command::new("pkill")
-            .args(["-f", "oryvex-core"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         let _ = Command::new("pkill")
             .args(["-f", "psiphon-tunnel-core"])
             .stdout(Stdio::null())

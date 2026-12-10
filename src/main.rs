@@ -201,6 +201,7 @@ fn pill(ui: &mut egui::Ui, label: &str, fill: egui::Color32) {
         });
 }
 
+#[allow(dead_code)]
 fn primary_button(text: &str, fill: egui::Color32) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE).strong()).fill(fill)
 }
@@ -258,52 +259,7 @@ impl OryvexPulseApp {
         }
     }
 
-    fn pick_random_free_port(used: &[u16]) -> u16 {
-        for _ in 0..32 {
-            if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", 0)) {
-                if let Ok(addr) = listener.local_addr() {
-                    let port = addr.port();
-                    if port >= 1024 && !used.contains(&port) {
-                        return port;
-                    }
-                }
-            }
-        }
-        for port in 20000u16..55000u16 {
-            if !used.contains(&port) && std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-                return port;
-            }
-        }
-        10808
-    }
-
     fn start_vpn(&mut self) {
-        if self.process.is_some() {
-            self.stop_vpn();
-        }
-        let mut used = Vec::new();
-        self.cfg.bind_port = Self::pick_random_free_port(&used);
-        used.push(self.cfg.bind_port);
-
-        if self.cfg.psiphon_mode_role != "off" {
-            self.cfg.psiphon_port = Self::pick_random_free_port(&used);
-            used.push(self.cfg.psiphon_port);
-
-            if self.cfg.enable_http_proxy {
-                self.cfg.http_port = Self::pick_random_free_port(&used);
-                used.push(self.cfg.http_port);
-            }
-            self.push_log(format!(
-                "[oryvexpulse] Assigned free ports · MASQUE={} · Psiphon SOCKS5={} · HTTP={}",
-                self.cfg.bind_port, self.cfg.psiphon_port, self.cfg.http_port
-            ));
-        } else {
-            self.push_log(format!(
-                "[oryvexpulse] Assigned free port · MASQUE SOCKS5={}",
-                self.cfg.bind_port
-            ));
-        }
-
         self.cfg.save();
         let (tx, rx) = mpsc::channel();
         match PulseProcess::start(&self.cfg, tx) {
@@ -601,28 +557,66 @@ impl eframe::App for OryvexPulseApp {
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    // 1. Hero Quick Connect & Country Selector Card
+                    // 1. OryvexVPN-Style Hero Connect Orb & Country Selector Card
                     card_frame(p).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let is_running = self.process.is_some();
-                            let btn_text = if is_running {
-                                "Disconnect"
-                            } else {
-                                "Connect VPN"
+                        let is_running = self.process.is_some();
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(4.0);
+                            let (orb_color, orb_label) = match self.conn_state {
+                                ConnState::Connected => (p.success, "DISCONNECT"),
+                                ConnState::Connecting => (p.warning, "CANCEL"),
+                                ConnState::Disconnected => (p.primary, "CONNECT"),
                             };
-                            let btn_fill = if is_running { p.danger } else { p.primary };
-                            if ui
-                                .add_sized([155.0, 38.0], primary_button(btn_text, btn_fill))
-                                .clicked()
-                            {
+                            let orb_size = egui::vec2(124.0, 124.0);
+                            let (rect, response) =
+                                ui.allocate_exact_size(orb_size, egui::Sense::click());
+                            if ui.is_rect_visible(rect) {
+                                let painter = ui.painter();
+                                let center = rect.center();
+                                let outer_r = rect.width() * 0.48;
+                                let inner_r = rect.width() * 0.39;
+                                let glow_alpha = if response.hovered() { 70 } else { 42 };
+                                painter.circle_filled(
+                                    center,
+                                    outer_r,
+                                    egui::Color32::from_rgba_unmultiplied(
+                                        orb_color.r(),
+                                        orb_color.g(),
+                                        orb_color.b(),
+                                        glow_alpha,
+                                    ),
+                                );
+                                painter.circle_stroke(
+                                    center,
+                                    outer_r,
+                                    egui::Stroke::new(2.0, orb_color),
+                                );
+                                painter.circle_filled(center, inner_r, orb_color);
+                                painter.text(
+                                    center,
+                                    egui::Align2::CENTER_CENTER,
+                                    orb_label,
+                                    egui::FontId::proportional(15.0),
+                                    egui::Color32::WHITE,
+                                );
+                            }
+                            if response.clicked() {
                                 if is_running {
                                     self.stop_vpn();
                                 } else {
                                     self.start_vpn();
                                 }
                             }
-
-                            ui.separator();
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(self.cfg.active_route_summary())
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                            ui.add_space(8.0);
+                        });
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
 
                             // Quick Country Selector
                             ui.label(egui::RichText::new("Exit Country:").color(p.muted));
