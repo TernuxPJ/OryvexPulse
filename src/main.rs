@@ -342,6 +342,16 @@ impl OryvexPulseApp {
                             self.conn_state = ConnState::Connected;
                             self.status_line =
                                 format!("Connected · {}", self.cfg.active_route_summary());
+                            if self.cfg.enable_system_proxy {
+                                if self.cfg.psiphon_mode_role == "off" {
+                                    self.push_log("[sysproxy] Note: System Proxy requires Psiphon HTTP proxy (enable Psiphon mode); MASQUE-only exposes SOCKS5.");
+                                } else if self.cfg.enable_http_proxy {
+                                    match set_system_proxy(true, self.cfg.http_port) {
+                                        Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
+                                        Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
+                                    }
+                                }
+                            }
                             self.trigger_ip_check();
                         }
                     }
@@ -599,11 +609,18 @@ impl eframe::App for OryvexPulseApp {
                                 .changed()
                             {
                                 self.cfg.save();
-                                if self.process.is_some() && self.cfg.enable_http_proxy {
-                                    let _ = set_system_proxy(
-                                        self.cfg.enable_system_proxy,
-                                        self.cfg.http_port,
-                                    );
+                                if self.conn_state == ConnState::Connected {
+                                    if self.cfg.enable_system_proxy && self.cfg.psiphon_mode_role == "off" {
+                                        self.push_log("[sysproxy] Note: System Proxy requires Psiphon HTTP proxy (enable Psiphon mode).");
+                                    } else if self.cfg.enable_http_proxy {
+                                        match set_system_proxy(
+                                            self.cfg.enable_system_proxy,
+                                            self.cfg.http_port,
+                                        ) {
+                                            Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
+                                            Err(e) => self.push_log(format!("[sysproxy] Error: {e}")),
+                                        }
+                                    }
                                 }
                             }
 
@@ -630,11 +647,24 @@ impl eframe::App for OryvexPulseApp {
                                 ui.separator();
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "HTTP (Browser/System Proxy): 127.0.0.1:{}",
+                                        "HTTP: 127.0.0.1:{}",
                                         self.cfg.http_port
                                     ))
                                     .monospace()
                                     .color(p.text),
+                                );
+                                ui.separator();
+                                let sp_active = self.conn_state == ConnState::Connected
+                                    && self.cfg.enable_system_proxy
+                                    && self.cfg.psiphon_mode_role != "off";
+                                ui.label(
+                                    egui::RichText::new(if sp_active {
+                                        format!("System Proxy: ON (127.0.0.1:{})", self.cfg.http_port)
+                                    } else {
+                                        "System Proxy: OFF".to_string()
+                                    })
+                                    .monospace()
+                                    .color(if sp_active { p.success } else { p.muted }),
                                 );
                             }
                             ui.separator();
