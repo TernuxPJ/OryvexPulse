@@ -61,7 +61,7 @@ fn main() -> eframe::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
-    Masque,
+    Protocols,
     Psiphon,
     Proxy,
     Relay,
@@ -254,7 +254,7 @@ impl OryvexPulseApp {
 
         Self {
             cfg,
-            tab: SettingsTab::Masque,
+            tab: SettingsTab::Protocols,
             conn_state: ConnState::Disconnected,
             process: None,
             core_rx: None,
@@ -456,7 +456,7 @@ impl OryvexPulseApp {
                                 format!("Connected · {}", self.cfg.active_route_summary());
                             if self.cfg.enable_system_proxy {
                                 if self.cfg.psiphon_mode_role == "off" {
-                                    self.push_log("[sysproxy] Note: System Proxy requires Psiphon HTTP proxy (enable Psiphon mode); MASQUE-only exposes SOCKS5.");
+                                    self.push_log("[sysproxy] Note: System Proxy requires Psiphon HTTP proxy (enable Psiphon mode); protocol-only mode exposes SOCKS5.");
                                 } else if self.cfg.enable_http_proxy {
                                     match set_system_proxy(true, self.cfg.http_port) {
                                         Ok(msg) => self.push_log(format!("[sysproxy] {msg}")),
@@ -1043,7 +1043,7 @@ impl eframe::App for OryvexPulseApp {
                     // 2. Centered Settings Tabs Bar
                     ui.columns(4, |cols| {
                         let tabs = [
-                            (SettingsTab::Masque, "MASQUE & Protocol"),
+                            (SettingsTab::Protocols, "Protocols"),
                             (SettingsTab::Psiphon, "Psiphon & Country"),
                             (SettingsTab::Proxy, "Proxy & CLI Preview"),
                             (SettingsTab::Relay, "CF Relay (Optional)"),
@@ -1069,7 +1069,7 @@ impl eframe::App for OryvexPulseApp {
                     card_frame(p).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| match self.tab {
-                            SettingsTab::Masque => self.render_masque_tab(ui, p),
+                            SettingsTab::Protocols => self.render_protocols_tab(ui, p),
                             SettingsTab::Psiphon => self.render_psiphon_tab(ui, p),
                             SettingsTab::Proxy => self.render_proxy_tab(ui, p),
                             SettingsTab::Relay => self.render_relay_tab(ui, p),
@@ -1082,9 +1082,9 @@ impl eframe::App for OryvexPulseApp {
 }
 
 impl OryvexPulseApp {
-    fn render_masque_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
+    fn render_protocols_tab(&mut self, ui: &mut egui::Ui, p: Palette) {
         ui.label(
-            egui::RichText::new("MASQUE & Tunnel Settings")
+            egui::RichText::new("Protocols & Tunnel Settings")
                 .color(p.text)
                 .strong()
                 .size(15.0),
@@ -1092,7 +1092,7 @@ impl OryvexPulseApp {
         ui.add_space(8.0);
 
         let mut changed = false;
-        egui::Grid::new("masque_grid")
+        egui::Grid::new("protocols_grid")
             .num_columns(2)
             .spacing([18.0, 10.0])
             .show(ui, |ui| {
@@ -1108,7 +1108,7 @@ impl OryvexPulseApp {
                     });
                 ui.end_row();
 
-                ui.label("MASQUE Transport:");
+                ui.label("Tunnel Transport:");
                 egui::ComboBox::from_id_source("transport_combo")
                     .selected_text(&self.cfg.masque_transport)
                     .show_ui(ui, |ui| {
@@ -1120,7 +1120,7 @@ impl OryvexPulseApp {
                     });
                 ui.end_row();
 
-                ui.label("MASQUE SNI:");
+                ui.label("TLS SNI:");
                 changed |= ui
                     .add(egui::TextEdit::singleline(&mut self.cfg.masque_sni).desired_width(260.0))
                     .changed();
@@ -1275,17 +1275,17 @@ impl OryvexPulseApp {
                 egui::ComboBox::from_id_source("psiphon_role_combo")
                     .width(280.0)
                     .selected_text(match self.cfg.psiphon_mode_role.as_str() {
-                        "chain" => "Chain: MASQUE -> Psiphon (Country Exit)",
-                        "reverse" => "Reverse: Psiphon -> MASQUE (H2)",
-                        "only" => "Psiphon Only (No MASQUE)",
-                        _ => "Off (MASQUE Only)",
+                        "chain" => "Chain: Protocol -> Psiphon (Country Exit)",
+                        "reverse" => "Reverse: Psiphon -> Protocol (H2)",
+                        "only" => "Psiphon Only (Direct)",
+                        _ => "Off (Protocol Only)",
                     })
                     .show_ui(ui, |ui| {
                         for (val, lbl) in [
-                            ("chain", "Chain: MASQUE -> Psiphon (Country Exit)"),
-                            ("reverse", "Reverse: Psiphon -> MASQUE (H2)"),
-                            ("only", "Psiphon Only (No MASQUE)"),
-                            ("off", "Off (MASQUE Only)"),
+                            ("chain", "Chain: Protocol -> Psiphon (Country Exit)"),
+                            ("reverse", "Reverse: Psiphon -> Protocol (H2)"),
+                            ("only", "Psiphon Only (Direct)"),
+                            ("off", "Off (Protocol Only)"),
                         ] {
                             changed |= ui
                                 .selectable_value(
@@ -1465,7 +1465,7 @@ impl OryvexPulseApp {
             self.cfg = PulseConfig::default();
             self.cfg.light_mode = light;
             self.cfg.save();
-            self.push_log("[oryvexpulse] Settings reset to defaults (MASQUE + Psiphon Chain).");
+            self.push_log("[oryvexpulse] Settings reset to defaults (Protocol + Psiphon Chain).");
         }
     }
 

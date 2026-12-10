@@ -121,7 +121,7 @@ flowchart LR
 
 - **Ink Obsidian & Royal Blue Palette:** Matte dark `#080A10` canvas, `#0E1320` bordered cards, `#2F6BFF` Royal Blue primary accent, `#16A34A` Emerald connected state, `#D97706` Amber connecting indicator, and full Light Mode toggle.
 - **Hero Connect Card:** Centered circular **CONNECT / CANCEL / DISCONNECT** orb with hover glow, active route summary, inline **Exit Country** dropdown, and one-click **System Proxy** (Desktop) or **Whole-Device TUN** (Android) routing.
-- **Tabbed Controls:** Clean separation across **MASQUE**, **Psiphon**, and **Proxy** tabs plus a live scrollable log console with **Clear** and **Copy Logs** actions.
+- **Tabbed Controls:** Clean separation across **Protocols**, **Psiphon**, **Proxy**, and optional **CF Relay** tabs plus a live scrollable log console with **Clear** and **Copy Logs** actions.
 
 ---
 

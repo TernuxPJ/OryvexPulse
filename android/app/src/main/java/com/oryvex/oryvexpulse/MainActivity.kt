@@ -64,11 +64,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logView: TextView
     private lateinit var updateBanner: LinearLayout
     private lateinit var updateText: TextView
-    private lateinit var tabMasqueBtn: Button
+    private lateinit var tabProtocolsBtn: Button
     private lateinit var tabPsiphonBtn: Button
     private lateinit var tabProxyBtn: Button
     private lateinit var tabRelayBtn: Button
-    private lateinit var tabMasquePane: LinearLayout
+    private lateinit var tabProtocolsPane: LinearLayout
     private lateinit var tabPsiphonPane: LinearLayout
     private lateinit var tabProxyPane: LinearLayout
     private lateinit var tabRelayPane: LinearLayout
@@ -275,29 +275,33 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener { selectTab(idx) }
         }
-        tabMasqueBtn = makeTabBtn("MASQUE", 0)
+        tabProtocolsBtn = makeTabBtn("Protocols", 0)
         tabPsiphonBtn = makeTabBtn("Psiphon", 1)
         tabProxyBtn = makeTabBtn("CLI", 2)
         tabRelayBtn = makeTabBtn("CF Relay", 3)
-        tabBar.addView(tabMasqueBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn); tabBar.addView(tabRelayBtn)
+        tabBar.addView(tabProtocolsBtn); tabBar.addView(tabPsiphonBtn); tabBar.addView(tabProxyBtn); tabBar.addView(tabRelayBtn)
         root.addView(tabBar)
 
-        // Tab 0: MASQUE & Protocol
-        tabMasquePane = LinearLayout(this).apply {
+        // Tab 0: Protocols & Tunnel Settings
+        tabProtocolsPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
         }
+        tabProtocolsPane.addView(TextView(this).apply {
+            text = "Protocols & Tunnel Settings"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
         val protocols = listOf("masque", "wg", "gool", "wg-over-masque", "mim")
-        addFieldRow(tabMasquePane, "Protocol", makeSpinner(protocols, protocols.indexOf(cfg.protocol).coerceAtLeast(0)) {
+        addFieldRow(tabProtocolsPane, "Protocol", makeSpinner(protocols, protocols.indexOf(cfg.protocol).coerceAtLeast(0)) {
             cfg.protocol = protocols[it]; onConfigChanged()
         })
         val transports = listOf("h2", "h3")
-        addFieldRow(tabMasquePane, "MASQUE Transport", makeSpinner(transports, transports.indexOf(cfg.masqueTransport).coerceAtLeast(0)) {
+        addFieldRow(tabProtocolsPane, "Tunnel Transport", makeSpinner(transports, transports.indexOf(cfg.masqueTransport).coerceAtLeast(0)) {
             cfg.masqueTransport = transports[it]; onConfigChanged()
         })
-        addFieldRow(tabMasquePane, "MASQUE SNI", makeEdit(cfg.masqueSni) {
+        addFieldRow(tabProtocolsPane, "TLS SNI", makeEdit(cfg.masqueSni) {
             cfg.masqueSni = it; onConfigChanged()
         })
-        tabMasquePane.addView(CheckBox(this).apply {
+        tabProtocolsPane.addView(CheckBox(this).apply {
             text = "Enable TLS ClientHello Fragment (--fragment)"; isChecked = cfg.fragmentEnabled; setTextColor(TEXT_PRI); textSize = 13f
             setOnCheckedChangeListener { _, checked -> cfg.fragmentEnabled = checked; onConfigChanged() }
         })
@@ -306,22 +310,26 @@ class MainActivity : AppCompatActivity() {
         val delayBox = makeEdit(cfg.fragmentDelay) { cfg.fragmentDelay = it; onConfigChanged() }
         fragRow.addView(sizeBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         fragRow.addView(delayBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
-        addFieldRow(tabMasquePane, "Fragment Size (bytes) / Delay (ms)", fragRow)
-        tabMasquePane.addView(CheckBox(this).apply {
+        addFieldRow(tabProtocolsPane, "Fragment Size (bytes) / Delay (ms)", fragRow)
+        tabProtocolsPane.addView(CheckBox(this).apply {
             text = "Enable Encrypted Client Hello (--ech auto)"; isChecked = cfg.echEnabled; setTextColor(TEXT_PRI); textSize = 13f
             setOnCheckedChangeListener { _, checked -> cfg.echEnabled = checked; onConfigChanged() }
         })
         val scans = listOf("balanced", "fast", "thorough", "off")
-        addFieldRow(tabMasquePane, "Endpoint Scan Mode", makeSpinner(scans, scans.indexOf(cfg.scanMode).coerceAtLeast(0)) {
+        addFieldRow(tabProtocolsPane, "Endpoint Scan Mode", makeSpinner(scans, scans.indexOf(cfg.scanMode).coerceAtLeast(0)) {
             cfg.scanMode = scans[it]; onConfigChanged()
         })
-        root.addView(tabMasquePane)
+        root.addView(tabProtocolsPane)
 
         // Tab 1: Psiphon & Country
         tabPsiphonPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
+        tabPsiphonPane.addView(TextView(this).apply {
+            text = "Psiphon & Country Routing"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
         val roles = listOf("chain", "reverse", "only", "off")
         addFieldRow(tabPsiphonPane, "Psiphon Role", makeSpinner(roles, roles.indexOf(cfg.psiphonRole).coerceAtLeast(0)) {
             cfg.psiphonRole = roles[it]; onConfigChanged()
@@ -345,6 +353,10 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
+        tabProxyPane.addView(TextView(this).apply {
+            text = "Proxy & CLI Preview"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
         cliPreviewText = TextView(this).apply {
             text = cfg.cliPreview(); setTextColor(Color.parseColor("#93C5FD")); textSize = 11.5f; typeface = Typeface.MONOSPACE
             background = pillBg(INPUT_BG, BORDER, 10); setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -357,6 +369,10 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; background = pillBg(CARD, BORDER, 14); setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
         }
+        tabRelayPane.addView(TextView(this).apply {
+            text = "Cloudflare Relay (Optional)"; setTextColor(TEXT_PRI); textSize = 14.5f; setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(6))
+        })
         tabRelayPane.addView(TextView(this).apply {
             text = "Optional personal Cloudflare Worker relay. Routes ECH DNS-over-HTTPS (--ech-dns) and Psiphon list updates through your own worker when UDP/53 or 1.1.1.1 is blocked. Your API token is used once to deploy and is never saved."
             setTextColor(TEXT_MUT); textSize = 11.5f; setPadding(0, 0, 0, dp(8))
@@ -466,11 +482,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectTab(idx: Int) {
-        tabMasquePane.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabProtocolsPane.visibility = if (idx == 0) View.VISIBLE else View.GONE
         tabPsiphonPane.visibility = if (idx == 1) View.VISIBLE else View.GONE
         tabProxyPane.visibility = if (idx == 2) View.VISIBLE else View.GONE
         tabRelayPane.visibility = if (idx == 3) View.VISIBLE else View.GONE
-        tabMasqueBtn.background = pillBg(if (idx == 0) BLUE else INPUT_BG, if (idx == 0) BLUE else BORDER, 10)
+        tabProtocolsBtn.background = pillBg(if (idx == 0) BLUE else INPUT_BG, if (idx == 0) BLUE else BORDER, 10)
         tabPsiphonBtn.background = pillBg(if (idx == 1) BLUE else INPUT_BG, if (idx == 1) BLUE else BORDER, 10)
         tabProxyBtn.background = pillBg(if (idx == 2) BLUE else INPUT_BG, if (idx == 2) BLUE else BORDER, 10)
         tabRelayBtn.background = pillBg(if (idx == 3) BLUE else INPUT_BG, if (idx == 3) BLUE else BORDER, 10)
